@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/fk_ext/fk_ext.dart';
 import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 
 import 'components/browser_bottom_sheet.dart';
@@ -22,6 +23,32 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
   final _controller = FloatingSearchBarController();
   late var _keywords = widget.initKeywords;
   SortBy _sortBy = sortByDefault;
+
+  FkListIdentity get _identity =>
+      FkListIdentity.search(_keywords, _sortBy.value);
+
+  @override
+  void initState() {
+    super.initState();
+    FkListCache.instance.sortAlert.addListener(_onSortAlert);
+  }
+
+  @override
+  void dispose() {
+    FkListCache.instance.sortAlert.removeListener(_onSortAlert);
+    super.dispose();
+  }
+
+  void _onSortAlert() {
+    if (!mounted) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        listenFkSortAlerts(context, _identity);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +74,11 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
               },
               icon: const Icon(Icons.search),
             ),
+            IconButton(
+              tooltip: '列表缓存状态',
+              onPressed: () => showFkListCacheDebug(context, _identity),
+              icon: const Icon(Icons.bug_report_outlined),
+            ),
             const BrowserBottomSheetAction(),
             buildOrderSwitch(context, _sortBy, (value) {
               setState(() {
@@ -61,18 +93,7 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
             constraints: const BoxConstraints(maxWidth: 1440),
             child: ComicPager(
               key: Key("$_keywords:$_sortBy"),
-              onPage: (int page) async {
-                final response = await methods.comicSearch(
-                  _keywords,
-                  _sortBy,
-                  page,
-                );
-                return InnerComicPage(
-                  total: response.total,
-                  list: response.content,
-                  redirectAid: response.redirectAid,
-                );
-              },
+              onPage: (int page) => FkListCache.instance.page(_identity, page),
             ),
           ),
         ),

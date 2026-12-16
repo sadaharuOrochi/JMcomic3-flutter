@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/fk_ext/fk_ext.dart';
 import 'package:jmcomic3/screens/components/comic_sort.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
@@ -101,13 +102,28 @@ class _BrowserScreenState extends State<BrowserScreen>
     _key = UniqueKey();
     super.initState();
     categoriesSortEvent.subscribe(_resort);
+    FkListCache.instance.sortAlert.addListener(_onSortAlert);
   }
 
   @override
   void dispose() {
+    FkListCache.instance.sortAlert.removeListener(_onSortAlert);
     categoriesSortEvent.unsubscribe(_resort);
     super.dispose();
   }
+
+  void _onSortAlert() {
+    if (!mounted) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        listenFkSortAlerts(context, _identity);
+      }
+    });
+  }
+
+  FkListIdentity get _identity => FkListIdentity.browse(_slug, _sortBy.value);
 
   _resort(_) {
     setState(() {
@@ -198,20 +214,14 @@ class _BrowserScreenState extends State<BrowserScreen>
                               Expanded(
                                 child: ComicPager(
                                   key: Key("$_slug:$_sortBy"),
-                                  onPage: (int page) async {
-                                    final response = await methods.comics(
-                                      _slug,
-                                      _sortBy,
-                                      page,
-                                    );
-                                    return InnerComicPage(
-                                      total: response.total,
-                                      list: response.content,
-                                      pageSize:
-                                          response.pageSize ??
-                                          browseComicPageSize,
-                                    );
-                                  },
+                                  onPage: (int page) => FkListCache.instance
+                                      .page(
+                                        FkListIdentity.browse(
+                                          _slug,
+                                          _sortBy.value,
+                                        ),
+                                        page,
+                                      ),
                                 ),
                               ),
                             ],
@@ -324,6 +334,7 @@ class _BrowserScreenState extends State<BrowserScreen>
                   if (mounted) setState(() => _sortBy = value);
                 }),
               ),
+            _buildDebugButton(context, dense: true),
           ],
         ),
       );
@@ -359,19 +370,34 @@ class _BrowserScreenState extends State<BrowserScreen>
           ),
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 6, end: 16),
-            child: IconButton.filledTonal(
-              tooltip:
-                  '${context.l10n.chooseSort}: ${sortByName(context, _sortBy)}',
-              onPressed: () async {
-                final value = await chooseSortBy(context);
-                if (!mounted || value == null) return;
-                setState(() => _sortBy = value);
-              },
-              icon: const Icon(Icons.sort_rounded, size: 20),
+            child: Row(
+              children: [
+                _buildDebugButton(context),
+                IconButton.filledTonal(
+                  tooltip:
+                      '${context.l10n.chooseSort}: ${sortByName(context, _sortBy)}',
+                  onPressed: () async {
+                    final value = await chooseSortBy(context);
+                    if (!mounted || value == null) return;
+                    setState(() => _sortBy = value);
+                  },
+                  icon: const Icon(Icons.sort_rounded, size: 20),
+                ),
+              ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDebugButton(BuildContext context, {bool dense = false}) {
+    return IconButton(
+      tooltip: '列表缓存状态',
+      visualDensity: dense ? VisualDensity.compact : null,
+      iconSize: dense ? 20 : 24,
+      onPressed: () => showFkListCacheDebug(context, _identity),
+      icon: const Icon(Icons.bug_report_outlined),
     );
   }
 }

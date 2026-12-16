@@ -25,6 +25,7 @@ import 'package:jmcomic3/configs/web_dav_password.dart';
 import 'package:jmcomic3/configs/web_dav_sync_switch.dart';
 import 'package:jmcomic3/configs/web_dav_url.dart';
 import 'package:jmcomic3/configs/web_dav_username.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 
 import 'auto_clean.dart';
 import 'categories_sort.dart';
@@ -69,6 +70,7 @@ Future initConfigs(BuildContext context) async {
     initPagerColumnCount(),
     initPagerCoverRate(),
     initAutoClean(),
+    FkListCache.instance.init(),
   ]);
   // Run periodic cache cleanup in background to avoid slowing startup.
   unawaited(runAutoCleanIfNeeded());

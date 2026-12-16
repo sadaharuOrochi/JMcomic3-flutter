@@ -11,6 +11,7 @@ import 'bridge/response_cache.dart';
 
 import 'package:flutter/services.dart';
 import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 
 import 'method_response_decoder.dart';
 import 'entities.dart';
@@ -94,6 +95,8 @@ class Methods {
     _comicsCache.clear();
     _albumCache.clear();
     _coverCache.clear();
+    // Cached browse/search lists belong to the previous account/settings.
+    FkListCache.instance.clearAll();
   }
 
   void _evictAlbumCache(int comicId) =>
