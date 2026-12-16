@@ -17,7 +17,12 @@ import 'images.dart';
 /// The pager builds these per fetched page so the list shows where each page
 /// starts and whether its data came from the cache or from the preload engine.
 class ComicListSection {
-  const ComicListSection({required this.page, this.tag, required this.items});
+  const ComicListSection({
+    required this.page,
+    this.tag,
+    required this.items,
+    this.anchorKey,
+  });
 
   final int page;
 
@@ -25,6 +30,9 @@ class ComicListSection {
   final String? tag;
 
   final List<ComicBasic> items;
+
+  /// Attached to this page's header so the pager can scroll to it.
+  final Key? anchorKey;
 }
 
 class ComicList extends StatefulWidget {
@@ -39,6 +47,10 @@ class ComicList extends StatefulWidget {
   final Function? onScroll;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
 
+  /// Reports the scroll offset of each page header (grid mode) after layout, so
+  /// the pager can jump straight to a page instead of guessing.
+  final void Function(Map<int, double> offsets)? onSectionOffsets;
+
   const ComicList({
     Key? key,
     required this.data,
@@ -48,6 +60,7 @@ class ComicList extends StatefulWidget {
     this.inScroll = false,
     this.onScroll,
     this.longPressMenuItems,
+    this.onSectionOffsets,
   }) : super(key: key);
 
   @override
@@ -92,6 +105,10 @@ class _ComicListState extends State<ComicList> {
 
   double get _coverAspectRatio =>
       currentPagerCoverRate == PagerCoverRate.rate3x4 ? 3 / 4 : 1;
+
+  /// Height of a page header row: 1.5x one text line at the active text scale.
+  double get _sectionHeaderHeight =>
+      MediaQuery.textScalerOf(context).scale(14) * 1.35 * 1.5;
 
   Widget _buildGridMode() {
     return LayoutBuilder(
@@ -158,6 +175,21 @@ class _ComicListState extends State<ComicList> {
 
         final sections = widget.sections;
         if (sections != null) {
+          final reportOffsets = widget.onSectionOffsets;
+          if (reportOffsets != null) {
+            final headerHeight = _sectionHeaderHeight;
+            final offsets = <int, double>{};
+            var cursor = 0.0;
+            for (final section in sections) {
+              offsets[section.page] = cursor + basePadding;
+              cursor += basePadding + headerHeight + 6;
+              final rows = (section.items.length / columnCount).ceil();
+              if (rows > 0) {
+                cursor += rows * itemHeight + (rows - 1) * rowSpacing;
+              }
+            }
+            reportOffsets(offsets);
+          }
           return _wrapWithScrollListener(
             CustomScrollView(
               controller: widget.controller,
@@ -172,7 +204,10 @@ class _ComicListState extends State<ComicList> {
                       6,
                     ),
                     sliver: SliverToBoxAdapter(
-                      child: _buildSectionHeader(section),
+                      child: KeyedSubtree(
+                        key: section.anchorKey,
+                        child: _buildSectionHeader(section),
+                      ),
                     ),
                   ),
                   SliverPadding(
@@ -363,42 +398,65 @@ class _ComicListState extends State<ComicList> {
   }
 
   /// Page header line: page number first, then the cache/preload badge.
+  ///
+  /// The row is 1.5x a normal text line and carries a tinted background plus a
+  /// border so the boundary between two pages is obvious while scrolling.
   Widget _buildSectionHeader(ComicListSection section) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final tag = section.tag;
-    return Row(
-      children: [
-        Text(
-          '第 ${section.page} 页',
-          style: theme.textTheme.labelMedium?.copyWith(
-            fontWeight: FontWeight.w600,
-            color: scheme.onSurfaceVariant,
-          ),
+    final height = _sectionHeaderHeight;
+    return Container(
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: scheme.primary.withValues(alpha: .35),
+          width: .8,
         ),
-        const SizedBox(width: 8),
-        if (tag != null && tag.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(
-              color: scheme.secondaryContainer,
-              borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.photo_library_outlined,
+            size: 17,
+            color: scheme.onPrimaryContainer,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '第 ${section.page} 页',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scheme.onPrimaryContainer,
             ),
-            child: Text(
-              tag,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSecondaryContainer,
+          ),
+          const SizedBox(width: 10),
+          if (tag != null && tag.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                tag,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onPrimary,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
+          const Spacer(),
+          Text(
+            '${section.items.length} 条',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onPrimaryContainer.withValues(alpha: .8),
+            ),
           ),
-        const SizedBox(width: 8),
-        Text(
-          '${section.items.length} 条',
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -409,9 +467,18 @@ class _ComicListState extends State<ComicList> {
     final spacing = _compact ? 10.0 : _desktopSpacing;
     final sections = widget.sections;
     if (sections != null) {
+      // Info mode has no fixed item height, so no offsets are reported and the
+      // pager falls back to revealing the header anchor.
+      widget.onSectionOffsets?.call(const {});
       final children = <Widget>[];
       for (final section in sections) {
-        children.add(_buildSectionHeader(section));
+        children.add(
+          KeyedSubtree(
+            key: section.anchorKey,
+            child: _buildSectionHeader(section),
+          ),
+        );
+        children.add(SizedBox(height: spacing));
         for (final comic in section.items) {
           children.add(
             GestureDetector(

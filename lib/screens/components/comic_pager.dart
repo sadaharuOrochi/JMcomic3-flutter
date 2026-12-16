@@ -44,16 +44,17 @@ bool _isProRequiredMessage(String message) {
 
 /// External steering surface for [ComicPager].
 ///
-/// The cache debug dialog's control tab uses it to load one specific page at
-/// the bottom of the list and move the pager bar to that page.
+/// The cache debug dialog's control tab uses it to jump the list to one page:
+/// the page is fetched if it is not in the list yet, then the viewport scrolls
+/// to that page's header and the pager bar follows.
 class ComicPagerController extends ChangeNotifier {
   int? _requestedPage;
 
-  /// Last page requested through [appendPage].
+  /// Last page requested through [jumpToPage].
   int? get requestedPage => _requestedPage;
 
-  /// Loads [page] into the visible list and sets it as the current page.
-  void appendPage(int page) {
+  /// Loads [page] if needed and jumps the list to it.
+  void jumpToPage(int page) {
     _requestedPage = page;
     notifyListeners();
   }
@@ -162,6 +163,15 @@ class _StreamPagerState extends State<_StreamPager> {
   /// One block per fetched page, rendered with a page header before its covers.
   final List<ComicListSection> _sections = [];
 
+  /// Anchor per page, used to scroll to a page header.
+  final Map<int, GlobalKey> _sectionKeys = {};
+
+  /// Scroll offsets reported by [ComicList] (grid mode).
+  Map<int, double> _sectionOffsets = const {};
+
+  GlobalKey _keyForPage(int page) =>
+      _sectionKeys.putIfAbsent(page, () => GlobalKey());
+
   Future<void> _join({int? requestedPage}) async {
     final page = requestedPage ?? _nextPage;
     if (_joining) {
@@ -219,6 +229,7 @@ class _StreamPagerState extends State<_StreamPager> {
           page: page,
           tag: response.sourceTag,
           items: incoming,
+          anchorKey: _keyForPage(page),
         ),
       );
       if (!mounted) {
@@ -281,6 +292,8 @@ class _StreamPagerState extends State<_StreamPager> {
         if (_joining) return;
         _data.clear();
         _sections.clear();
+        _sectionKeys.clear();
+        _sectionOffsets = const {};
         _nextPage = num;
         _reachedEnd = false;
         _consecutiveNoNewPages = 0;
@@ -310,13 +323,62 @@ class _StreamPagerState extends State<_StreamPager> {
     super.dispose();
   }
 
-  /// Loads the page picked in the cache control tab at the bottom of the list.
+  /// Jumps the list to the block of the page picked in the cache control tab.
   void _onControlPage() {
     final page = widget.controller?.requestedPage;
     if (!mounted || page == null) {
       return;
     }
-    _join(requestedPage: page);
+    _jumpToPage(page);
+  }
+
+  Future<void> _jumpToPage(int page) async {
+    if (!_sections.any((section) => section.page == page)) {
+      // Not in the list yet: fetch it, which appends its block at the bottom.
+      await _join(requestedPage: page);
+    }
+    if (!mounted) {
+      return;
+    }
+    if (!_sections.any((section) => section.page == page)) {
+      return;
+    }
+    setState(() {
+      _currentPage = page;
+      _nextPage = page + 1;
+      _reachedEnd = false;
+      _consecutiveNoNewPages = 0;
+    });
+    // Give the new block one frame to lay out before measuring its offset.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || !_controller.hasClients) {
+      return;
+    }
+    final target = _sectionOffsets[page];
+    if (target != null) {
+      final max = _controller.position.maxScrollExtent;
+      final offset = target < 0 ? 0.0 : (target > max ? max : target);
+      await _controller.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
+    // Fallback (info view mode): ask the framework to reveal the header.
+    final anchor = _sectionKeys[page]?.currentContext;
+    if (anchor != null) {
+      try {
+        await Scrollable.ensureVisible(
+          anchor,
+          alignment: 0.0,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOut,
+        );
+      } catch (e) {
+        debugPrient('ComicPager jump to page $page failed: $e');
+      }
+    }
   }
 
   void _onScroll() {
@@ -525,6 +587,7 @@ class _StreamPagerState extends State<_StreamPager> {
             controller: _controller,
             data: _data,
             sections: _sections,
+            onSectionOffsets: (offsets) => _sectionOffsets = offsets,
             appendList: loadingCard != null
                 ? [loadingCard, ...(widget.appendList ?? [])]
                 : widget.appendList,
@@ -689,6 +752,7 @@ class _PagerPagerState extends State<_PagerPager> {
     if (!mounted || page == null) {
       return;
     }
+    // A single page is visible at a time here, so opening it *is* the jump.
     _openPage(page);
   }
 

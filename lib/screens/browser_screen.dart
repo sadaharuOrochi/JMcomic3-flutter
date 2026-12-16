@@ -389,7 +389,7 @@ class _BrowserScreenState extends State<BrowserScreen>
       onPressed: () => showFkListCacheDebug(
         context,
         _identity,
-        onPickPage: _pagerController.appendPage,
+        onPickPage: _pagerController.jumpToPage,
       ),
       icon: const Icon(Icons.bug_report_outlined),
     );

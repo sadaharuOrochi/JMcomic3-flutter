@@ -7,9 +7,9 @@ import 'fk_list_store.dart';
 /// Opens the live cache inspector for [identity].
 ///
 /// [onPickPage] connects the dialog's control tab to the visible pager: tapping
-/// a page square appends that page to the bottom of the list and moves the
-/// pager bar to it. The cache layer has no navigator key, so the screens own
-/// every dialog and pass the action in.
+/// a page square jumps the list to that page's block (loading it first when it
+/// is not in the list yet) and moves the pager bar to it. The cache layer has
+/// no navigator key, so the screens own every dialog and pass the action in.
 Future<void> showFkListCacheDebug(
   BuildContext context,
   FkListIdentity identity, {
@@ -187,7 +187,7 @@ class _ControlTab extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '缓存内的页码（点击即在列表最下方加载该页，并把页码设为该页）',
+                '缓存内的页码（点击跳转到列表中该页的位置，未加载时会先加载）',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
@@ -267,8 +267,8 @@ class _ControlTab extends StatelessWidget {
   void _pick(BuildContext context, void Function(int page) pick, int page) {
     FkListCache.instance.rememberControlPage(identity, page);
     pick(page);
-    // Close so the newly appended page is visible right away; the square stays
-    // highlighted the next time this dialog is opened.
+    // Close so the list is visible while it jumps to the picked page; the
+    // square stays highlighted the next time this dialog is opened.
     Navigator.of(context).pop();
   }
 }
