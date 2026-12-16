@@ -11,5 +11,4 @@ export 'list_cache/fk_list_entry.dart';
 export 'list_cache/fk_list_identity.dart';
 export 'list_cache/fk_list_policy.dart';
 export 'list_cache/fk_list_segment.dart';
-export 'list_cache/fk_list_sort.dart';
 export 'list_cache/fk_list_store.dart';

@@ -30,29 +30,28 @@ const int fkMaxSlots = 12;
 /// A list untouched for this long is dropped when the cache is opened again.
 const Duration fkSlotTtl = Duration(hours: 12);
 
-/// How long a caller waits for a page that the preload has not delivered yet.
+/// How long a waiting caller tolerates **no progress** before giving up.
 ///
-/// This is deliberately short: it covers the first page of a run (one request)
-/// and any page that is already in flight, but not the pages still queued
-/// behind the 10 second throttle. Past that the pager shows the preload status
-/// instead of a spinner, and the user can tap to retry.
-const Duration fkCacheWaitTimeout = Duration(seconds: 8);
+/// A missing page is now waited for rather than reported immediately, so this
+/// is a stall watchdog, not a per-page budget: while the preload keeps
+/// delivering pages the timer is reset. With the 10 second throttle one page
+/// takes at most ~10s plus the request, so 30s without any delivered page means
+/// the run is stuck and the pager shows an error instead of spinning forever.
+const Duration fkCacheWaitTimeout = Duration(seconds: 30);
 
 /// Entries written per flush when persisting a slot.
 const int fkDiskEntryLimit = 3000;
 
-/// Sort modes whose backend order is `addtime` descending.
-///
-/// Only these are checked (and repaired locally) against the `addtime` rule:
-/// `默认` (`''`) and `最新` (`mr`) both come back newest first. `心` (`tf`),
-/// `查看` (`mv`) and the day/week/month boards are ordered by their own metric,
-/// so applying an `addtime` rule there would flag every page and, worse, sort a
-/// "most liked" page by date.
-const Set<String> fkAddtimeDescSorts = {'', 'mr'};
+/// Where one cached page came from, shown on the list's page header.
+enum FkPageOrigin {
+  /// Restored from the persisted payload: the page was already on disk.
+  cache,
 
-/// True when [sort] (a [SortBy.value]) is expected to be `addtime` descending.
-bool fkEnforcesAddtimeOrder(String sort) =>
-    fkAddtimeDescSorts.contains(sort.trim());
+  /// Fetched by the preload engine during this session.
+  preload;
+
+  String get label => this == FkPageOrigin.cache ? '缓存' : '预加载';
+}
 
 /// One recorded request, shown in the debug dialog.
 class FkRequestLogEntry {

@@ -11,9 +11,29 @@ import 'package:jmcomic3/screens/components/types.dart';
 import 'comic_info_card.dart';
 import 'images.dart';
 
+/// One page block of a list: a header line (page number + source tag) followed
+/// by that page's comics.
+///
+/// The pager builds these per fetched page so the list shows where each page
+/// starts and whether its data came from the cache or from the preload engine.
+class ComicListSection {
+  const ComicListSection({required this.page, this.tag, required this.items});
+
+  final int page;
+
+  /// Short source label such as `缓存` / `预加载`, or null to hide the badge.
+  final String? tag;
+
+  final List<ComicBasic> items;
+}
+
 class ComicList extends StatefulWidget {
   final bool inScroll;
   final List<ComicBasic> data;
+
+  /// Page blocks to render with a header each; when set, [data] is ignored for
+  /// layout (the pager still keeps it for its counters).
+  final List<ComicListSection>? sections;
   final List<Widget>? appendList;
   final ScrollController? controller;
   final Function? onScroll;
@@ -22,6 +42,7 @@ class ComicList extends StatefulWidget {
   const ComicList({
     Key? key,
     required this.data,
+    this.sections,
     this.appendList,
     this.controller,
     this.inScroll = false,
@@ -126,12 +147,75 @@ class _ComicListState extends State<ComicList> {
             return widget.appendList![index - widget.data.length];
           }
           return _buildGridItem(
-            index,
+            widget.data[index],
             coverHeight,
             titleHeight,
             captionGap,
             titleStyle,
             compact: compact,
+          );
+        }
+
+        final sections = widget.sections;
+        if (sections != null) {
+          return _wrapWithScrollListener(
+            CustomScrollView(
+              controller: widget.controller,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                for (final section in sections) ...[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontalPadding,
+                      basePadding,
+                      horizontalPadding,
+                      6,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: _buildSectionHeader(section),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: horizontalPadding,
+                    ),
+                    sliver: SliverGrid(
+                      gridDelegate:
+                          SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: columnCount,
+                            mainAxisSpacing: rowSpacing,
+                            crossAxisSpacing: spacing,
+                            mainAxisExtent: itemHeight,
+                          ),
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) => _buildGridItem(
+                          section.items[index],
+                          coverHeight,
+                          titleHeight,
+                          captionGap,
+                          titleStyle,
+                          compact: compact,
+                        ),
+                        childCount: section.items.length,
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.appendList != null &&
+                    widget.appendList!.isNotEmpty)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontalPadding,
+                      rowSpacing,
+                      horizontalPadding,
+                      basePadding,
+                    ),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(children: widget.appendList!),
+                    ),
+                  ),
+              ],
+            ),
           );
         }
 
@@ -172,14 +256,13 @@ class _ComicListState extends State<ComicList> {
   }
 
   Widget _buildGridItem(
-    int index,
+    ComicBasic comic,
     double coverHeight,
     double titleHeight,
     double captionGap,
     TextStyle titleStyle, {
     required bool compact,
   }) {
-    final comic = widget.data[index];
     final scheme = Theme.of(context).colorScheme;
     final cover = SizedBox(
       height: coverHeight,
@@ -195,7 +278,7 @@ class _ComicListState extends State<ComicList> {
         clipBehavior: Clip.antiAlias,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final image = _buildCover(index, constraints);
+            final image = _buildCover(comic, constraints);
             if (currentPagerViewMode != PagerViewMode.titleInCover) {
               return image;
             }
@@ -237,7 +320,7 @@ class _ComicListState extends State<ComicList> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _pushToComicInfo(comic),
-      onLongPress: _longPressCallback(index),
+      onLongPress: _longPressCallback(comic),
       child: currentPagerViewMode == PagerViewMode.titleAndCover
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -260,23 +343,63 @@ class _ComicListState extends State<ComicList> {
     );
   }
 
-  Widget _buildCover(int index, BoxConstraints constraints) {
+  Widget _buildCover(ComicBasic comic, BoxConstraints constraints) {
     switch (currentPagerCoverRate) {
       case PagerCoverRate.rate3x4:
         return JM3x4Cover(
-          comicId: widget.data[index].id,
+          comicId: comic.id,
           width: constraints.maxWidth,
           height: constraints.maxHeight,
-          longPressMenuItems: _longPressImageCallback(index),
+          longPressMenuItems: _longPressImageCallback(comic),
         );
       case PagerCoverRate.rateSquare:
         return JMSquareCover(
-          comicId: widget.data[index].id,
+          comicId: comic.id,
           width: constraints.maxWidth,
           height: constraints.maxHeight,
-          longPressMenuItems: _longPressImageCallback(index),
+          longPressMenuItems: _longPressImageCallback(comic),
         );
     }
+  }
+
+  /// Page header line: page number first, then the cache/preload badge.
+  Widget _buildSectionHeader(ComicListSection section) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final tag = section.tag;
+    return Row(
+      children: [
+        Text(
+          '第 ${section.page} 页',
+          style: theme.textTheme.labelMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (tag != null && tag.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              tag,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+        const SizedBox(width: 8),
+        Text(
+          '${section.items.length} 条',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildInfoMode() {
@@ -284,15 +407,45 @@ class _ComicListState extends State<ComicList> {
         ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
         : const EdgeInsets.all(14);
     final spacing = _compact ? 10.0 : _desktopSpacing;
+    final sections = widget.sections;
+    if (sections != null) {
+      final children = <Widget>[];
+      for (final section in sections) {
+        children.add(_buildSectionHeader(section));
+        for (final comic in section.items) {
+          children.add(
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _pushToComicInfo(comic),
+              onLongPress: _longPressCallback(comic),
+              child: ComicInfoCard(comic),
+            ),
+          );
+          children.add(SizedBox(height: spacing));
+        }
+      }
+      if (widget.appendList != null) {
+        children.addAll(widget.appendList!);
+      }
+      return _wrapWithScrollListener(
+        ListView(
+          controller: widget.controller,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: padding,
+          children: children,
+        ),
+      );
+    }
     Widget itemBuilder(BuildContext context, int index) {
       if (index >= widget.data.length) {
         return widget.appendList![index - widget.data.length];
       }
+      final comic = widget.data[index];
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => _pushToComicInfo(widget.data[index]),
-        onLongPress: _longPressCallback(index),
-        child: ComicInfoCard(widget.data[index]),
+        onTap: () => _pushToComicInfo(comic),
+        onLongPress: _longPressCallback(comic),
+        child: ComicInfoCard(comic),
       );
     }
 
@@ -345,7 +498,7 @@ class _ComicListState extends State<ComicList> {
     );
   }
 
-  GestureLongPressCallback? _longPressCallback(int index) {
+  GestureLongPressCallback? _longPressCallback(ComicBasic comic) {
     if (widget.longPressMenuItems != null &&
         widget.longPressMenuItems!.isNotEmpty) {
       return () {
@@ -357,7 +510,7 @@ class _ComicListState extends State<ComicList> {
               .toList(),
         ).then((value) {
           if (value != null) {
-            value.onChoose.call(widget.data[index]);
+            value.onChoose.call(comic);
           }
         });
       };
@@ -365,13 +518,13 @@ class _ComicListState extends State<ComicList> {
     return null;
   }
 
-  List<LongPressMenuItem>? _longPressImageCallback(int index) {
+  List<LongPressMenuItem>? _longPressImageCallback(ComicBasic comic) {
     if (widget.longPressMenuItems != null &&
         widget.longPressMenuItems!.isNotEmpty) {
       return widget.longPressMenuItems!
           .map(
             (e) => LongPressMenuItem(e.title, () {
-              e.onChoose(widget.data[index]);
+              e.onChoose(comic);
             }),
           )
           .toList();

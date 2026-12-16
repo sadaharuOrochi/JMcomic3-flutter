@@ -8,21 +8,7 @@ import 'package:jmcomic3/basic/methods.dart';
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_policy.dart';
-import 'fk_list_sort.dart';
 import 'fk_list_store.dart';
-
-/// A sort-order problem worth showing to the user.
-class FkSortAlert {
-  const FkSortAlert({
-    required this.identity,
-    required this.page,
-    required this.message,
-  });
-
-  final FkListIdentity identity;
-  final int page;
-  final String message;
-}
 
 /// Single entry point for the list cache.
 ///
@@ -35,15 +21,13 @@ class FkSortAlert {
 ///   page is retried after [fkErrorRetryDelay].
 /// * Everything is serial per list and cancellable through a token, so
 ///   switching category/sort never leaves an old run writing into the new list.
+/// * Backend ordering is taken as-is: no local re-sorting, no ordering alerts.
 class FkListCache {
   FkListCache({FkListStore? store}) : store = store ?? FkListStore();
 
   static final FkListCache instance = FkListCache();
 
   final FkListStore store;
-
-  /// Replaced whenever there is an ordering problem to report.
-  final ValueNotifier<FkSortAlert?> sortAlert = ValueNotifier(null);
 
   /// Repaint signal for debug dialogs (forwards the store revision).
   ValueNotifier<int> get revision => store.revision;
@@ -58,6 +42,10 @@ class FkListCache {
   }
 
   /// Requests `page` for [identity]. Never issues a backend call itself.
+  ///
+  /// A page that the preload has not delivered yet is *waited for*: the pager
+  /// shows its loading card and the page appears as soon as it arrives. Only a
+  /// stalled or failed preload surfaces as an error.
   Future<InnerComicPage> page(FkListIdentity identity, int page) async {
     await store.init();
     final slot = store.slot(identity);
@@ -76,15 +64,7 @@ class FkListCache {
     } else {
       slot.misses++;
       ensurePreload(identity);
-      if (slot.isEmpty) {
-        // Nothing at all cached yet: the caller is the first paint, so it is
-        // worth waiting for page 1 instead of flashing a status card.
-        entries = await _waitForPage(slot, page, from, capacity);
-      } else {
-        // Something is cached, so show the preload status immediately and let
-        // the user retry rather than blocking behind the 10 second throttle.
-        throw StateError(_missMessage(slot, page));
-      }
+      entries = await _waitForPage(slot, page, from, capacity);
     }
     return InnerComicPage(
       total: slot.total,
@@ -93,7 +73,25 @@ class FkListCache {
       // Re-read: the very first response may have corrected the page size, and
       // the pager uses this value to compute its page count.
       pageSize: slot.pageSize > 0 ? slot.pageSize : capacity,
+      sourceTag: slot.originOf(page).label,
     );
+  }
+
+  /// Pages the cache can serve right now, ascending (debug control tab).
+  List<int> cachedPages(FkListIdentity identity) {
+    final slot = store.peek(identity);
+    if (slot == null) {
+      return const [];
+    }
+    return store.cachedPages(slot);
+  }
+
+  /// Page last picked from the debug control tab, if any.
+  int? controlPage(FkListIdentity identity) => store.peek(identity)?.controlPage;
+
+  /// Records the page picked from the debug control tab.
+  void rememberControlPage(FkListIdentity identity, int page) {
+    store.markControlPage(store.slot(identity), page);
   }
 
   /// Starts the background fill if it is not already running for [identity].
@@ -141,7 +139,6 @@ class FkListCache {
   void dispose() {
     _disposed = true;
     clearAll();
-    sortAlert.dispose();
   }
 
   void _cancel(FkListIdentity identity) {
@@ -161,6 +158,14 @@ class FkListCache {
     }
   }
 
+  /// Waits until [page] is fully cached, so the pager can show a loading card
+  /// and render the page the moment it lands.
+  ///
+  /// The watchdog only fires when the preload makes no progress at all for
+  /// [fkCacheWaitTimeout]; every delivered page resets it, because waiting
+  /// behind the 10 second throttle is normal and expected. When the run stops
+  /// (finished, failed, cancelled) the caller gets the status message instead
+  /// of an endless spinner.
   Future<List<FkListEntry>> _waitForPage(
     FkSlot slot,
     int page,
@@ -168,7 +173,8 @@ class FkListCache {
     int capacity,
   ) async {
     final key = slot.identity.key;
-    final deadline = DateTime.now().add(fkCacheWaitTimeout);
+    var delivered = slot.preload.succeeded;
+    var lastProgressAt = DateTime.now();
     while (!_disposed) {
       final current = store.readRange(slot, from, capacity);
       final expected = slot.expectedCount(page);
@@ -179,7 +185,11 @@ class FkListCache {
         // Nothing is downloading for this list: report, do not spin.
         break;
       }
-      if (DateTime.now().isAfter(deadline)) {
+      if (slot.preload.succeeded != delivered) {
+        delivered = slot.preload.succeeded;
+        lastProgressAt = DateTime.now();
+      } else if (DateTime.now().difference(lastProgressAt) >
+          fkCacheWaitTimeout) {
         break;
       }
       final completer = _progress[key] ?? Completer<void>();
@@ -313,7 +323,6 @@ class FkListCache {
           slot.redirectAid = response.redirectAid;
         }
         store.ingest(slot, page, response);
-        _reportSort(slot, page, response);
         return true;
       } catch (e) {
         final elapsed = DateTime.now().difference(started).inMilliseconds;
@@ -376,53 +385,6 @@ class FkListCache {
     }
     preload.nextRequestAt = null;
     return _isActive(key, token);
-  }
-
-  void _reportSort(FkSlot slot, int page, ComicsResponse response) {
-    // Only the sort modes that upstream orders by `addtime` are checked; likes,
-    // views and the boards are ordered by their own metric, so an `addtime`
-    // rule would report every one of their pages.
-    if (!fkEnforcesAddtimeOrder(slot.identity.sort)) {
-      return;
-    }
-    final offset = (page - 1) * slot.pageSize;
-    final batch = <FkListEntry>[
-      for (var i = 0; i < response.content.length; i++)
-        FkListEntry.fromComic(response.content[i], rank: offset + i),
-    ];
-    final violations = findOrderViolations(batch);
-    if (violations.isEmpty) {
-      return;
-    }
-    final now = DateTime.now();
-    final buffer = StringBuffer()
-      ..writeln('排序异常：接口本页 addtime 未按降序返回')
-      ..writeln('列表：${slot.identity.label}')
-      ..writeln('键：${slot.identity.key}')
-      ..writeln('页码：第 $page 页（起始 rank $offset，共 ${batch.length} 条）')
-      ..writeln('页容量：${slot.pageSize} 总条数：${slot.total}')
-      ..writeln('缓存段：${slot.segmentRanges()}')
-      ..writeln(
-        '时间：${now.year}-${now.month.toString().padLeft(2, '0')}-'
-        '${now.day.toString().padLeft(2, '0')} '
-        '${now.hour.toString().padLeft(2, '0')}:'
-        '${now.minute.toString().padLeft(2, '0')}:'
-        '${now.second.toString().padLeft(2, '0')}',
-      )
-      ..writeln('以下为接口原始返回顺序中的越界处，共 ${violations.length} 处；')
-      ..writeln('缓存已在本页内按 addtime 降序重排，故界面顺序与接口顺序不同。')
-      ..writeAll(violations.take(8).map((v) => v.describe()), '\n');
-    if (violations.length > 8) {
-      buffer.write('\n… 其余 ${violations.length - 8} 处已省略');
-    }
-    final message = buffer.toString();
-    slot.addSortLog(message);
-    debugPrient(message);
-    sortAlert.value = FkSortAlert(
-      identity: slot.identity,
-      page: page,
-      message: message,
-    );
   }
 
   SortBy _sortOf(FkListIdentity identity) {

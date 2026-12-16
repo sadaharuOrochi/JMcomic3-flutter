@@ -88,6 +88,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   late Key _key;
   String _slug = "";
   SortBy _sortBy = sortByDefault;
+  final ComicPagerController _pagerController = ComicPagerController();
 
   Future<CategoriesResponse> _categories() async {
     final rsp = await methods.categories();
@@ -102,25 +103,13 @@ class _BrowserScreenState extends State<BrowserScreen>
     _key = UniqueKey();
     super.initState();
     categoriesSortEvent.subscribe(_resort);
-    FkListCache.instance.sortAlert.addListener(_onSortAlert);
   }
 
   @override
   void dispose() {
-    FkListCache.instance.sortAlert.removeListener(_onSortAlert);
+    _pagerController.dispose();
     categoriesSortEvent.unsubscribe(_resort);
     super.dispose();
-  }
-
-  void _onSortAlert() {
-    if (!mounted) {
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        listenFkSortAlerts(context, _identity);
-      }
-    });
   }
 
   FkListIdentity get _identity => FkListIdentity.browse(_slug, _sortBy.value);
@@ -214,6 +203,7 @@ class _BrowserScreenState extends State<BrowserScreen>
                               Expanded(
                                 child: ComicPager(
                                   key: Key("$_slug:$_sortBy"),
+                                  controller: _pagerController,
                                   onPage: (int page) => FkListCache.instance
                                       .page(
                                         FkListIdentity.browse(
@@ -396,7 +386,11 @@ class _BrowserScreenState extends State<BrowserScreen>
       tooltip: '列表缓存状态',
       visualDensity: dense ? VisualDensity.compact : null,
       iconSize: dense ? 20 : 24,
-      onPressed: () => showFkListCacheDebug(context, _identity),
+      onPressed: () => showFkListCacheDebug(
+        context,
+        _identity,
+        onPickPage: _pagerController.appendPage,
+      ),
       icon: const Icon(Icons.bug_report_outlined),
     );
   }

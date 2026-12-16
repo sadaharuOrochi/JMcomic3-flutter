@@ -42,15 +42,34 @@ bool _isProRequiredMessage(String message) {
       lower.contains('vip');
 }
 
+/// External steering surface for [ComicPager].
+///
+/// The cache debug dialog's control tab uses it to load one specific page at
+/// the bottom of the list and move the pager bar to that page.
+class ComicPagerController extends ChangeNotifier {
+  int? _requestedPage;
+
+  /// Last page requested through [appendPage].
+  int? get requestedPage => _requestedPage;
+
+  /// Loads [page] into the visible list and sets it as the current page.
+  void appendPage(int page) {
+    _requestedPage = page;
+    notifyListeners();
+  }
+}
+
 class ComicPager extends StatefulWidget {
   final Future<InnerComicPage> Function(int page) onPage;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
+  final ComicPagerController? controller;
 
   const ComicPager({
     required this.onPage,
     this.longPressMenuItems,
     this.appendList,
+    this.controller,
     Key? key,
   }) : super(key: key);
 
@@ -91,12 +110,14 @@ class _ComicPagerState extends State<ComicPager> {
           onPage: widget.onPage,
           longPressMenuItems: widget.longPressMenuItems,
           appendList: widget.appendList,
+          controller: widget.controller,
         );
       case PagerControllerMode.pager:
         return _PagerPager(
           onPage: widget.onPage,
           longPressMenuItems: widget.longPressMenuItems,
           appendList: widget.appendList,
+          controller: widget.controller,
         );
     }
   }
@@ -106,12 +127,14 @@ class _StreamPager extends StatefulWidget {
   final Future<InnerComicPage> Function(int page) onPage;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
+  final ComicPagerController? controller;
 
   const _StreamPager({
     Key? key,
     required this.onPage,
     this.longPressMenuItems,
     this.appendList,
+    this.controller,
   }) : super(key: key);
 
   @override
@@ -136,13 +159,20 @@ class _StreamPagerState extends State<_StreamPager> {
   bool _joinBlockedByPro = false;
   String _joinErrorMessage = '';
 
-  Future<void> _join() async {
-    if (_joining ||
-        _nextPage > _maxPage ||
-        _noPro ||
-        _joinBlockedByPro ||
-        _needsManualNext ||
-        _reachedEnd) {
+  /// One block per fetched page, rendered with a page header before its covers.
+  final List<ComicListSection> _sections = [];
+
+  Future<void> _join({int? requestedPage}) async {
+    final page = requestedPage ?? _nextPage;
+    if (_joining) {
+      return;
+    }
+    if (requestedPage == null &&
+        (_nextPage > _maxPage ||
+            _noPro ||
+            _joinBlockedByPro ||
+            _needsManualNext ||
+            _reachedEnd)) {
       return;
     }
     try {
@@ -151,13 +181,13 @@ class _StreamPagerState extends State<_StreamPager> {
       }
       setState(() {
         _joining = true;
-        _currentPage = _nextPage;
+        _currentPage = page;
       });
-      final response = await widget.onPage(_nextPage);
+      final response = await widget.onPage(page);
       if (!mounted) {
         return;
       }
-      if (_nextPage == 1) {
+      if (page == 1) {
         if (_redirectAid(response.redirectAid, context)) {
           setState(() {
             _reachedEnd = true;
@@ -182,8 +212,15 @@ class _StreamPagerState extends State<_StreamPager> {
       _consecutiveNoNewPages = incoming.isEmpty
           ? _consecutiveNoNewPages + 1
           : 0;
-      _nextPage++;
+      _nextPage = page + 1;
       _data.addAll(incoming);
+      _sections.add(
+        ComicListSection(
+          page: page,
+          tag: response.sourceTag,
+          items: incoming,
+        ),
+      );
       if (!mounted) {
         return;
       }
@@ -243,6 +280,7 @@ class _StreamPagerState extends State<_StreamPager> {
       onJump: (num) {
         if (_joining) return;
         _data.clear();
+        _sections.clear();
         _nextPage = num;
         _reachedEnd = false;
         _consecutiveNoNewPages = 0;
@@ -256,6 +294,7 @@ class _StreamPagerState extends State<_StreamPager> {
   void initState() {
     super.initState();
     proEvent.subscribe(_onProChanged);
+    widget.controller?.addListener(_onControlPage);
     _controller = ScrollController();
     _controller.addListener(_onScroll);
     _join();
@@ -263,11 +302,21 @@ class _StreamPagerState extends State<_StreamPager> {
 
   @override
   void dispose() {
+    widget.controller?.removeListener(_onControlPage);
     proEvent.unsubscribe(_onProChanged);
     _textEditController.dispose();
     _controller.removeListener(_onScroll);
     _controller.dispose();
     super.dispose();
+  }
+
+  /// Loads the page picked in the cache control tab at the bottom of the list.
+  void _onControlPage() {
+    final page = widget.controller?.requestedPage;
+    if (!mounted || page == null) {
+      return;
+    }
+    _join(requestedPage: page);
   }
 
   void _onScroll() {
@@ -422,7 +471,10 @@ class _StreamPagerState extends State<_StreamPager> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(context.l10n.loading, style: theme.textTheme.bodySmall),
+            Text(
+              context.l10n.tr('正在加载', en: 'Loading'),
+              style: theme.textTheme.bodySmall,
+            ),
           ],
         ),
       );
@@ -472,6 +524,7 @@ class _StreamPagerState extends State<_StreamPager> {
           child: ComicList(
             controller: _controller,
             data: _data,
+            sections: _sections,
             appendList: loadingCard != null
                 ? [loadingCard, ...(widget.appendList ?? [])]
                 : widget.appendList,
@@ -553,12 +606,14 @@ class _PagerPager extends StatefulWidget {
   final Future<InnerComicPage> Function(int page) onPage;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
+  final ComicPagerController? controller;
 
   const _PagerPager({
     Key? key,
     required this.onPage,
     this.longPressMenuItems,
     this.appendList,
+    this.controller,
   }) : super(key: key);
 
   @override
@@ -574,15 +629,20 @@ class _PagerPagerState extends State<_PagerPager> {
   int _pageSize = 0;
   late final List<ComicSimple> _data = [];
   final Map<int, List<ComicSimple>> _pageCache = <int, List<ComicSimple>>{};
+  final Map<int, String?> _pageTags = <int, String?>{};
+  String? _currentTag;
   late Future<void> _pageFuture = _load();
 
-  void _cachePageData(int page, List<ComicSimple> list) {
+  void _cachePageData(int page, List<ComicSimple> list, String? tag) {
     if (_pageCache.containsKey(page)) {
       _pageCache.remove(page);
     }
     _pageCache[page] = List<ComicSimple>.unmodifiable(list);
+    _pageTags[page] = tag;
     while (_pageCache.length > _pagerPageCacheLimit) {
-      _pageCache.remove(_pageCache.keys.first);
+      final dropped = _pageCache.keys.first;
+      _pageCache.remove(dropped);
+      _pageTags.remove(dropped);
     }
   }
 
@@ -590,9 +650,11 @@ class _PagerPagerState extends State<_PagerPager> {
     final requestedPage = _currentPage;
     if (forceRefresh) {
       _pageCache.remove(requestedPage);
+      _pageTags.remove(requestedPage);
     }
     final cached = _pageCache[requestedPage];
     if (cached != null) {
+      _currentTag = _pageTags[requestedPage];
       _data
         ..clear()
         ..addAll(cached);
@@ -615,10 +677,25 @@ class _PagerPagerState extends State<_PagerPager> {
     }
     _maxPage = calcMaxPageFromTotal(response.total, _pageSize);
     final incoming = response.list;
-    _cachePageData(requestedPage, incoming);
+    _currentTag = response.sourceTag;
+    _cachePageData(requestedPage, incoming, response.sourceTag);
     _data
       ..clear()
       ..addAll(incoming);
+  }
+
+  void _onControlPage() {
+    final page = widget.controller?.requestedPage;
+    if (!mounted || page == null) {
+      return;
+    }
+    _openPage(page);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller?.addListener(_onControlPage);
   }
 
   void _openPage(int page, {bool forceRefresh = false}) {
@@ -646,6 +723,7 @@ class _PagerPagerState extends State<_PagerPager> {
 
   @override
   void dispose() {
+    widget.controller?.removeListener(_onControlPage);
     _textEditController.dispose();
     super.dispose();
   }
@@ -656,6 +734,7 @@ class _PagerPagerState extends State<_PagerPager> {
       future: _pageFuture,
       onRefresh: () async {
         _pageCache.clear();
+        _pageTags.clear();
         _openPage(_currentPage, forceRefresh: true);
       },
       successBuilder: (BuildContext context, AsyncSnapshot<dynamic> snapshot) {
@@ -666,6 +745,13 @@ class _PagerPagerState extends State<_PagerPager> {
               child: ComicList(
                 appendList: widget.appendList,
                 data: _data,
+                sections: [
+                  ComicListSection(
+                    page: _currentPage,
+                    tag: _currentTag,
+                    items: _data,
+                  ),
+                ],
                 longPressMenuItems: widget.longPressMenuItems,
               ),
             ),

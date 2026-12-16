@@ -1,69 +1,101 @@
-import 'dart:async';
-
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
-import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fk_list_cache.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_store.dart';
 
-/// How often [listenFkSortAlerts] retries while an overlay covers the screen.
-/// 25 x 400ms = 10s, enough for a dialog to be dismissed, short enough that a
-/// permanently covered screen drops the message instead of polling forever.
-const int _fkSortAlertRetries = 25;
-
 /// Opens the live cache inspector for [identity].
 ///
-/// The cache layer has no `BuildContext` of its own (and no navigator key), so
-/// the screens own every dialog. This function is the only UI inside `fk_ext`,
-/// and it is always invoked from a tap.
+/// [onPickPage] connects the dialog's control tab to the visible pager: tapping
+/// a page square appends that page to the bottom of the list and moves the
+/// pager bar to it. The cache layer has no navigator key, so the screens own
+/// every dialog and pass the action in.
 Future<void> showFkListCacheDebug(
   BuildContext context,
-  FkListIdentity identity,
-) async {
+  FkListIdentity identity, {
+  void Function(int page)? onPickPage,
+}) async {
   await showDialog<void>(
     context: context,
-    builder: (_) => _FkListCacheDebugDialog(identity: identity),
+    builder: (_) => _FkListCacheDebugDialog(
+      identity: identity,
+      onPickPage: onPickPage,
+    ),
   );
 }
 
-class _FkListCacheDebugDialog extends StatelessWidget {
-  const _FkListCacheDebugDialog({required this.identity});
+class _FkListCacheDebugDialog extends StatefulWidget {
+  const _FkListCacheDebugDialog({required this.identity, this.onPickPage});
 
   final FkListIdentity identity;
+  final void Function(int page)? onPickPage;
+
+  @override
+  State<_FkListCacheDebugDialog> createState() =>
+      _FkListCacheDebugDialogState();
+}
+
+class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController = TabController(
+    length: 2,
+    vsync: this,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController.addListener(_onTabChanged);
+  }
+
+  @override
+  void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  void _onTabChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final cache = FkListCache.instance;
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 640),
-        child: ValueListenableBuilder<int>(
-          valueListenable: cache.revision,
-          // The revision value is the whole point: it makes the dialog repaint
-          // while the preload fills the cache behind it.
-          builder: (context, _, _) {
-            final slot = cache.store.peek(identity);
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _header(context),
-                const Divider(height: 1),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                    child: slot == null || slot.isEmpty
-                        ? _emptyBody(context)
-                        : _body(context, slot),
-                  ),
+        constraints: const BoxConstraints(maxWidth: 640),
+        child: SizedBox(
+          height: 560,
+          child: Column(
+            children: [
+              _header(context),
+              TabBar(
+                controller: _tabController,
+                tabs: const [
+                  Tab(text: '控制'),
+                  Tab(text: '状态'),
+                ],
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: IndexedStack(
+                  index: _tabController.index,
+                  children: [
+                    _ControlTab(
+                      identity: widget.identity,
+                      onPickPage: widget.onPickPage,
+                    ),
+                    _StatusTab(identity: widget.identity),
+                  ],
                 ),
-                const Divider(height: 1),
-                _actions(context, slot),
-              ],
-            );
-          },
+              ),
+              const Divider(height: 1),
+              _actions(context),
+            ],
+          ),
         ),
       ),
     );
@@ -83,7 +115,7 @@ class _FkListCacheDebugDialog extends StatelessWidget {
               children: [
                 Text('列表缓存', style: theme.textTheme.titleMedium),
                 Text(
-                  identity.label,
+                  widget.identity.label,
                   style: theme.textTheme.bodySmall,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -98,6 +130,169 @@ class _FkListCacheDebugDialog extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _actions(BuildContext context) {
+    final cache = FkListCache.instance;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          TextButton(
+            onPressed: () async {
+              final confirmed = await _confirmClearCache(context);
+              if (!confirmed) {
+                return;
+              }
+              await cache.invalidate(widget.identity);
+              if (context.mounted) {
+                Navigator.of(context).pop();
+              }
+            },
+            child: const Text('清除本列表缓存'),
+          ),
+          FilledButton(
+            onPressed: () => cache.ensurePreload(widget.identity),
+            child: const Text('重新预加载'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Control tab: the cached page numbers as small squares.
+class _ControlTab extends StatelessWidget {
+  const _ControlTab({required this.identity, this.onPickPage});
+
+  final FkListIdentity identity;
+  final void Function(int page)? onPickPage;
+
+  @override
+  Widget build(BuildContext context) {
+    final cache = FkListCache.instance;
+    final theme = Theme.of(context);
+    return ValueListenableBuilder<int>(
+      valueListenable: cache.revision,
+      builder: (context, _, _) {
+        final pages = cache.cachedPages(identity);
+        final picked = cache.controlPage(identity);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '缓存内的页码（点击即在列表最下方加载该页，并把页码设为该页）',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              if (pages.isEmpty)
+                Text('（暂无完整缓存的页）', style: theme.textTheme.bodySmall)
+              else
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final page in pages)
+                      _pageSquare(
+                        context,
+                        page,
+                        selected: page == picked,
+                      ),
+                  ],
+                ),
+              if (picked != null) ...[
+                const SizedBox(height: 14),
+                Text(
+                  '上次点击：第 $picked 页',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+              if (onPickPage == null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '当前页面尚未连接分页器，点击只记录页码。',
+                  style: theme.textTheme.labelSmall,
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _pageSquare(BuildContext context, int page, {required bool selected}) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final background = selected
+        ? scheme.primary
+        : scheme.surfaceContainerHighest;
+    final foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    final pick = onPickPage;
+    return Material(
+      color: background,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: BorderSide(
+          color: selected ? scheme.primary : scheme.outlineVariant,
+          width: selected ? 1.4 : .6,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: pick == null ? null : () => _pick(context, pick, page),
+        child: SizedBox(
+          width: 42,
+          height: 34,
+          child: Center(
+            child: Text(
+              '$page',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: foreground,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _pick(BuildContext context, void Function(int page) pick, int page) {
+    FkListCache.instance.rememberControlPage(identity, page);
+    pick(page);
+    // Close so the newly appended page is visible right away; the square stays
+    // highlighted the next time this dialog is opened.
+    Navigator.of(context).pop();
+  }
+}
+
+/// Status tab: everything the cache knows about this list.
+class _StatusTab extends StatelessWidget {
+  const _StatusTab({required this.identity});
+
+  final FkListIdentity identity;
+
+  @override
+  Widget build(BuildContext context) {
+    final cache = FkListCache.instance;
+    return ValueListenableBuilder<int>(
+      valueListenable: cache.revision,
+      builder: (context, _, _) {
+        final slot = cache.store.peek(identity);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: slot == null || slot.isEmpty
+              ? _emptyBody(context)
+              : _body(context, slot),
+        );
+      },
     );
   }
 
@@ -119,7 +314,7 @@ class _FkListCacheDebugDialog extends StatelessWidget {
           _kv(context, '目录错误', disk.resolveError),
         const SizedBox(height: 8),
         Text(
-          '预加载不会因为本弹窗而开始；回到列表页即可触发。',
+          '打开列表页即会触发预加载。',
           style: theme.textTheme.bodySmall,
         ),
       ],
@@ -130,6 +325,7 @@ class _FkListCacheDebugDialog extends StatelessWidget {
     final disk = FkListCache.instance.store.disk;
     final preload = slot.preload;
     final segments = slot.segmentRanges();
+    final pages = FkListCache.instance.cachedPages(identity);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -139,6 +335,11 @@ class _FkListCacheDebugDialog extends StatelessWidget {
         _kv(context, '总条数', '${slot.total}'),
         _kv(context, '缓存条数', '${slot.entryCount}'),
         _kv(context, '命中 / 未命中', '${slot.hits} / ${slot.misses}'),
+        _kv(
+          context,
+          '可服务页',
+          pages.isEmpty ? '（无）' : pages.join('、'),
+        ),
         const SizedBox(height: 12),
         _section(context, '段'),
         if (segments.isEmpty)
@@ -184,58 +385,7 @@ class _FkListCacheDebugDialog extends StatelessWidget {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-        if (slot.sortLogs.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          _section(context, '排序异常'),
-          for (final log in slot.sortLogs)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: SelectableText(
-                log,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-        ],
       ],
-    );
-  }
-
-  Widget _actions(BuildContext context, FkSlot? slot) {
-    final cache = FkListCache.instance;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-      // Wrap instead of Row: three actions plus a Spacer overflow on a phone,
-      // and this dialog is reachable from both screens.
-      child: Wrap(
-        alignment: WrapAlignment.end,
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          if (slot != null && slot.sortLogs.isNotEmpty)
-            TextButton(
-              onPressed: () => copyToClipBoard(
-                context,
-                '${slot.identity.key}\n'
-                '${cache.store.disk.rootLabel}\n\n'
-                '${slot.sortLogs.join('\n\n')}',
-              ),
-              child: const Text('复制排序日志'),
-            ),
-          TextButton(
-            onPressed: () async {
-              await cache.invalidate(identity);
-              if (context.mounted) {
-                Navigator.of(context).pop();
-              }
-            },
-            child: const Text('清除本列表'),
-          ),
-          FilledButton(
-            onPressed: () => cache.ensurePreload(identity),
-            child: const Text('重新预加载'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -269,67 +419,24 @@ class _FkListCacheDebugDialog extends StatelessWidget {
   );
 }
 
-/// Shows the newest pending ordering problem for [identity], if any.
-///
-/// Call from a screen after a frame so the dialog is owned by a live route.
-/// The alert is only consumed when it belongs to the calling screen, otherwise
-/// a hidden screen could swallow a message meant for the visible one. If
-/// something is covering the screen right now (a dialog, a pushed page) the
-/// check is retried for a short while instead of dropping the message.
-void listenFkSortAlerts(
-  BuildContext context,
-  FkListIdentity identity, {
-  int attempt = 0,
-}) {
-  if (!context.mounted) {
-    return;
-  }
-  final cache = FkListCache.instance;
-  final alert = cache.sortAlert.value;
-  if (alert == null || alert.identity.key != identity.key) {
-    return;
-  }
-  if (ModalRoute.of(context)?.isCurrent != true) {
-    if (attempt < _fkSortAlertRetries) {
-      Timer(const Duration(milliseconds: 400), () {
-        if (context.mounted) {
-          listenFkSortAlerts(context, identity, attempt: attempt + 1);
-        }
-      });
-    }
-    return;
-  }
-  cache.sortAlert.value = null;
-  unawaited(
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('排序异常'),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: SingleChildScrollView(
-            child: SelectableText(
-              alert.message,
-              style: Theme.of(dialogContext).textTheme.bodySmall,
-            ),
-          ),
+/// Asks before deleting the cached pages of a list.
+Future<bool> _confirmClearCache(BuildContext context) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('清除列表缓存'),
+      content: const Text('将删除本列表已缓存的分页数据与落盘文件，需要重新预加载。确定清除？'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('取消'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: alert.message));
-              if (dialogContext.mounted) {
-                Navigator.of(dialogContext).pop();
-              }
-            },
-            child: const Text('复制'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('确定清除'),
+        ),
+      ],
     ),
   );
+  return result ?? false;
 }

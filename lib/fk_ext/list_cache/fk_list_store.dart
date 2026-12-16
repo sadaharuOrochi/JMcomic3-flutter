@@ -11,7 +11,6 @@ import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_policy.dart';
 import 'fk_list_segment.dart';
-import 'fk_list_sort.dart';
 
 /// Everything cached for one list identity.
 class FkSlot {
@@ -40,10 +39,13 @@ class FkSlot {
   /// full page that will never arrive.
   final Map<int, int> pageLengths = {};
 
-  final FkPreloadState preload = FkPreloadState();
+  /// Where each page's data came from, used for the list's page header tag.
+  final Map<int, FkPageOrigin> pageOrigins = {};
 
-  /// Human readable order problems, newest first, capped for the dialog.
-  final List<String> sortLogs = [];
+  /// Page last picked from the debug control tab, kept so it stays highlighted.
+  int? controlPage;
+
+  final FkPreloadState preload = FkPreloadState();
 
   int get entryCount =>
       segments.fold(0, (sum, segment) => sum + segment.length);
@@ -52,12 +54,9 @@ class FkSlot {
 
   bool get isEmpty => segments.isEmpty;
 
-  void addSortLog(String message) {
-    sortLogs.insert(0, message);
-    if (sortLogs.length > 12) {
-      sortLogs.removeRange(12, sortLogs.length);
-    }
-  }
+  /// Origin of [page]; unknown pages are treated as freshly preloaded.
+  FkPageOrigin originOf(int page) =>
+      pageOrigins[page] ?? FkPageOrigin.preload;
 
   /// Every cached entry in rank order, used when persisting.
   List<FkListEntry> flatEntries() => [
@@ -136,10 +135,12 @@ class FkListStore {
           }
           final pageSize = _int(item['p']);
           final redirectAid = _int(item['ra']);
+          final controlPage = _int(item['c']);
           _slots[key] = FkSlot(identity)
             ..total = _int(item['t'])
             ..pageSize = pageSize > 0 ? pageSize : browseComicPageSize
             ..redirectAid = redirectAid > 0 ? redirectAid : null
+            ..controlPage = controlPage > 0 ? controlPage : null
             ..updatedAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']));
         }
         _expireOldSlots();
@@ -175,6 +176,40 @@ class FkListStore {
 
   FkSlot? peek(FkListIdentity identity) => _slots[identity.key];
 
+  /// Page numbers the cache can serve completely right now, ascending.
+  ///
+  /// Driven by the segment ranges, so the debug control tab shows exactly the
+  /// pages that can be opened without waiting for the preload engine.
+  List<int> cachedPages(FkSlot slot) {
+    if (slot.segments.isEmpty || slot.pageSize <= 0) {
+      return const [];
+    }
+    var highestRank = 0;
+    for (final segment in slot.segments) {
+      if (segment.endRank > highestRank) {
+        highestRank = segment.endRank;
+      }
+    }
+    final maxPage = highestRank ~/ slot.pageSize + 1;
+    final pages = <int>[];
+    for (var page = 1; page <= maxPage; page++) {
+      if (coversFullPage(slot, page)) {
+        pages.add(page);
+      }
+    }
+    return pages;
+  }
+
+  /// Remembers the page last picked in the debug control tab.
+  void markControlPage(FkSlot slot, int page) {
+    slot.controlPage = page;
+    _notify();
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_persistIndex());
+    });
+  }
+
   /// Drops the slot for [identity] and rewrites the bookkeeping index.
   Future<void> forget(FkListIdentity identity) async {
     _slots.remove(identity.key);
@@ -204,6 +239,7 @@ class FkListStore {
           );
         }
         _sortSegments(slot);
+        _markDiskOrigins(slot);
       }
     } catch (e) {
       debugPrient('FkListStore load failed for ${slot.identity.key}: $e');
@@ -211,6 +247,16 @@ class FkListStore {
       slot.loading = false;
       slot.loaded = true;
       _notify();
+    }
+  }
+
+  /// Marks the pages that the persisted payload already covered as [cache].
+  ///
+  /// Anything the preload engine fetches later overwrites the mark, so the list
+  /// header tells "restored from disk" and "fetched this session" apart.
+  void _markDiskOrigins(FkSlot slot) {
+    for (final page in cachedPages(slot)) {
+      slot.pageOrigins[page] = FkPageOrigin.cache;
     }
   }
 
@@ -249,12 +295,13 @@ class FkListStore {
       slot.pageSize = reported;
     }
     final offset = (page - 1) * slot.pageSize;
-    var batch = <FkListEntry>[
+    final batch = <FkListEntry>[
       for (var i = 0; i < response.content.length; i++)
         FkListEntry.fromComic(response.content[i], rank: offset + i),
     ];
     slot.updatedAt = DateTime.now();
     slot.pageLengths[page] = batch.length;
+    slot.pageOrigins[page] = FkPageOrigin.preload;
     if (batch.isEmpty) {
       // End of the list: remember it so preloading stops instead of re-asking.
       if (slot.total == 0 && page > 1) {
@@ -262,18 +309,6 @@ class FkListStore {
       }
       _notify();
       return;
-    }
-    // The only ordering rule is `addtime` descending, with no fallback field,
-    // and it applies only to the sort modes that are ordered by `addtime`
-    // upstream. The page is repaired locally (and the caller reports it) so the
-    // visible order always follows one rule.
-    if (fkEnforcesAddtimeOrder(slot.identity.sort) &&
-        findOrderViolations(batch).isNotEmpty) {
-      final sorted = stableSortByAddtimeDesc(batch);
-      batch = [
-        for (var i = 0; i < sorted.length; i++)
-          FkListEntry(rank: offset + i, json: sorted[i].json),
-      ];
     }
 
     final fresh = FkSegment.fromPage(batch, startRank: offset);
@@ -417,6 +452,7 @@ class FkListStore {
               't': slot.total,
               'p': slot.pageSize,
               'ra': slot.redirectAid ?? 0,
+              'c': slot.controlPage ?? 0,
               'u': slot.updatedAt.millisecondsSinceEpoch,
             },
         ],

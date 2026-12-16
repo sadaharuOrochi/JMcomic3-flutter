@@ -962,12 +962,15 @@ class InnerComicPage {
   final int? redirectAid;
   // 接口明确提供的单页容量，不应传入当前页实际条数。
   final int? pageSize;
+  // 这一页的数据来源标记（例如「缓存」/「预加载」），仅用于列表分组标题展示。
+  final String? sourceTag;
 
   InnerComicPage({
     required this.total,
     required this.list,
     this.redirectAid,
     this.pageSize,
+    this.sourceTag,
   });
 
   // 未提供有效容量时，分页器用首个非空批次的条数推算并保留容量。

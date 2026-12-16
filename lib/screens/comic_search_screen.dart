@@ -23,31 +23,15 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
   final _controller = FloatingSearchBarController();
   late var _keywords = widget.initKeywords;
   SortBy _sortBy = sortByDefault;
+  final ComicPagerController _pagerController = ComicPagerController();
 
   FkListIdentity get _identity =>
       FkListIdentity.search(_keywords, _sortBy.value);
 
   @override
-  void initState() {
-    super.initState();
-    FkListCache.instance.sortAlert.addListener(_onSortAlert);
-  }
-
-  @override
   void dispose() {
-    FkListCache.instance.sortAlert.removeListener(_onSortAlert);
+    _pagerController.dispose();
     super.dispose();
-  }
-
-  void _onSortAlert() {
-    if (!mounted) {
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        listenFkSortAlerts(context, _identity);
-      }
-    });
   }
 
   @override
@@ -76,7 +60,11 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
             ),
             IconButton(
               tooltip: '列表缓存状态',
-              onPressed: () => showFkListCacheDebug(context, _identity),
+              onPressed: () => showFkListCacheDebug(
+                context,
+                _identity,
+                onPickPage: _pagerController.appendPage,
+              ),
               icon: const Icon(Icons.bug_report_outlined),
             ),
             const BrowserBottomSheetAction(),
@@ -93,6 +81,7 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
             constraints: const BoxConstraints(maxWidth: 1440),
             child: ComicPager(
               key: Key("$_keywords:$_sortBy"),
+              controller: _pagerController,
               onPage: (int page) => FkListCache.instance.page(_identity, page),
             ),
           ),
