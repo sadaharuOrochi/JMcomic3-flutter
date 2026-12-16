@@ -379,6 +379,12 @@ class FkListCache {
   }
 
   void _reportSort(FkSlot slot, int page, ComicsResponse response) {
+    // Only the sort modes that upstream orders by `addtime` are checked; likes,
+    // views and the boards are ordered by their own metric, so an `addtime`
+    // rule would report every one of their pages.
+    if (!fkEnforcesAddtimeOrder(slot.identity.sort)) {
+      return;
+    }
     final offset = (page - 1) * slot.pageSize;
     final batch = <FkListEntry>[
       for (var i = 0; i < response.content.length; i++)
@@ -390,10 +396,10 @@ class FkListCache {
     }
     final now = DateTime.now();
     final buffer = StringBuffer()
-      ..writeln('排序异常：addtime 未按降序返回')
+      ..writeln('排序异常：接口本页 addtime 未按降序返回')
       ..writeln('列表：${slot.identity.label}')
       ..writeln('键：${slot.identity.key}')
-      ..writeln('页码：第 $page 页（起始 rank $offset）')
+      ..writeln('页码：第 $page 页（起始 rank $offset，共 ${batch.length} 条）')
       ..writeln('页容量：${slot.pageSize} 总条数：${slot.total}')
       ..writeln('缓存段：${slot.segmentRanges()}')
       ..writeln(
@@ -403,7 +409,8 @@ class FkListCache {
         '${now.minute.toString().padLeft(2, '0')}:'
         '${now.second.toString().padLeft(2, '0')}',
       )
-      ..writeln('越界 ${violations.length} 处：')
+      ..writeln('以下为接口原始返回顺序中的越界处，共 ${violations.length} 处；')
+      ..writeln('缓存已在本页内按 addtime 降序重排，故界面顺序与接口顺序不同。')
       ..writeAll(violations.take(8).map((v) => v.describe()), '\n');
     if (violations.length > 8) {
       buffer.write('\n… 其余 ${violations.length - 8} 处已省略');

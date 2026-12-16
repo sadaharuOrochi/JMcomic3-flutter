@@ -28,9 +28,10 @@ class FkOrderViolation {
   final FkListEntry current;
 
   String describe() {
-    return '位置 $index: 前一条 id=${previous.id} addtime=${previous.addtime}'
-        ' "${previous.name}" -> 本条 id=${current.id}'
-        ' addtime=${current.addtime} "${current.name}"';
+    return '第 ${index + 1} 条: 前一条 id=${previous.id}'
+        ' addtime=${previous.addtime} "${previous.name}"'
+        ' -> 本条 id=${current.id} addtime=${current.addtime}'
+        ' "${current.name}"';
   }
 }
 

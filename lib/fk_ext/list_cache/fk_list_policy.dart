@@ -41,6 +41,19 @@ const Duration fkCacheWaitTimeout = Duration(seconds: 8);
 /// Entries written per flush when persisting a slot.
 const int fkDiskEntryLimit = 3000;
 
+/// Sort modes whose backend order is `addtime` descending.
+///
+/// Only these are checked (and repaired locally) against the `addtime` rule:
+/// `默认` (`''`) and `最新` (`mr`) both come back newest first. `心` (`tf`),
+/// `查看` (`mv`) and the day/week/month boards are ordered by their own metric,
+/// so applying an `addtime` rule there would flag every page and, worse, sort a
+/// "most liked" page by date.
+const Set<String> fkAddtimeDescSorts = {'', 'mr'};
+
+/// True when [sort] (a [SortBy.value]) is expected to be `addtime` descending.
+bool fkEnforcesAddtimeOrder(String sort) =>
+    fkAddtimeDescSorts.contains(sort.trim());
+
 /// One recorded request, shown in the debug dialog.
 class FkRequestLogEntry {
   const FkRequestLogEntry({

@@ -263,11 +263,12 @@ class FkListStore {
       _notify();
       return;
     }
-    // The only ordering rule is `addtime` descending, with no fallback field.
-    // A page that violates it is fixed here (and reported by the caller), so
-    // what the pager renders always follows the same rule.
-    final violations = findOrderViolations(batch);
-    if (violations.isNotEmpty) {
+    // The only ordering rule is `addtime` descending, with no fallback field,
+    // and it applies only to the sort modes that are ordered by `addtime`
+    // upstream. The page is repaired locally (and the caller reports it) so the
+    // visible order always follows one rule.
+    if (fkEnforcesAddtimeOrder(slot.identity.sort) &&
+        findOrderViolations(batch).isNotEmpty) {
       final sorted = stableSortByAddtimeDesc(batch);
       batch = [
         for (var i = 0; i < sorted.length; i++)
