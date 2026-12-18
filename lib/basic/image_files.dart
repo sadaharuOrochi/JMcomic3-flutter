@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 
 import 'methods.dart';
 import 'reader_image_queue.dart';
@@ -92,7 +93,18 @@ Future<String> cachedJm3x4CoverPath(int comicId, {bool forceRefresh = false}) {
   return _cachePathFuture(
     cache: _jm3x4CoverPathFutureCache,
     key: comicId,
-    loader: () => methods.jm3x4Cover(comicId, forceRefresh: forceRefresh),
+    loader: () async {
+      final key = FkImageCache.cover3x4Key(comicId);
+      if (!forceRefresh) {
+        final hit = await FkImageCache.instance.lookup(key);
+        if (hit != null) return hit;
+      }
+      final path = await methods.jm3x4Cover(
+        comicId,
+        forceRefresh: forceRefresh,
+      );
+      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+    },
     limit: _coverPathCacheLimit,
   );
 }
@@ -107,7 +119,18 @@ Future<String> cachedJmSquareCoverPath(
   return _cachePathFuture(
     cache: _jmSquareCoverPathFutureCache,
     key: comicId,
-    loader: () => methods.jmSquareCover(comicId, forceRefresh: forceRefresh),
+    loader: () async {
+      final key = FkImageCache.coverSquareKey(comicId);
+      if (!forceRefresh) {
+        final hit = await FkImageCache.instance.lookup(key);
+        if (hit != null) return hit;
+      }
+      final path = await methods.jmSquareCover(
+        comicId,
+        forceRefresh: forceRefresh,
+      );
+      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+    },
     limit: _coverPathCacheLimit,
   );
 }
@@ -119,7 +142,15 @@ Future<String> cachedPhotoPath(String photoName, {bool forceRefresh = false}) {
   return _cachePathFuture(
     cache: _photoPathFutureCache,
     key: photoName,
-    loader: () => methods.jmPhotoImage(photoName),
+    loader: () async {
+      final key = FkImageCache.photoKey(photoName);
+      if (!forceRefresh) {
+        final hit = await FkImageCache.instance.lookup(key);
+        if (hit != null) return hit;
+      }
+      final path = await methods.jmPhotoImage(photoName);
+      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+    },
     limit: _photoPathCacheLimit,
   );
 }
@@ -159,16 +190,27 @@ Future<String> _cachedPageImagePath(
   return _cachePathFuture(
     cache: _pageImagePathFutureCache,
     key: key,
-    loader: () => _readerImageQueue.run(() {
-      Future<String> request() async => methods.jmPageImage(
-        id,
-        imageName,
-        readerSession: readerSession == null ? null : await readerSession.token,
-      );
-      // A reader can close while this work waits behind the four active slots.
-      // Check its lifetime when the operation starts, not only when enqueued.
-      return readerSession?.run(request) ?? request();
-    }),
+    loader: () async {
+      // Public cache A first: a hit never touches the backend (and works
+      // offline). Pages are stored here by PageImageProvider when decoded.
+      final cacheKey = FkImageCache.pageKey(id, imageName);
+      if (!forceRefresh) {
+        final hit = await FkImageCache.instance.lookup(cacheKey);
+        if (hit != null) return hit;
+      }
+      return _readerImageQueue.run(() {
+        Future<String> request() async => methods.jmPageImage(
+          id,
+          imageName,
+          readerSession: readerSession == null
+              ? null
+              : await readerSession.token,
+        );
+        // A reader can close while this work waits behind the four active slots.
+        // Check its lifetime when the operation starts, not only when enqueued.
+        return readerSession?.run(request) ?? request();
+      });
+    },
     limit: _pageImagePathCacheLimit,
   );
 }

@@ -40,12 +40,9 @@ ProInfoPat get proInfoPat =>
 final proEvent = Event();
 
 Future reloadIsPro() async {
-  // Always keep Pro enabled locally; backend state is optional.
-  try {
-    final proInfoAll = await methods.proInfoAll();
-    _proInfoAf = proInfoAll.proInfoAf;
-    _proInfoPat = proInfoAll.proInfoPat;
-  } catch (_) {}
+  // Always keep Pro enabled locally; the backend read is only a background
+  // refresh so a slow network never holds up startup.
+  _refreshProFromBackend();
 
   isPro = true;
   isProEx = _permanentProExpire;
@@ -63,6 +60,15 @@ Future reloadIsPro() async {
   });
 
   proEvent.broadcast();
+}
+
+Future<void> _refreshProFromBackend() async {
+  try {
+    final proInfoAll = await methods.proInfoAll();
+    _proInfoAf = proInfoAll.proInfoAf;
+    _proInfoPat = proInfoAll.proInfoPat;
+    proEvent.broadcast();
+  } catch (_) {}
 }
 
 Future<bool> ensureProAccess() async {

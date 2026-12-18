@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/fk_cache_root.dart';
+import 'package:jmcomic3/fk_ext/fk_storage.dart';
 
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
@@ -34,7 +36,23 @@ class FkDiskPayload {
 /// talks to `dart:io` directly. Every failure is swallowed: a cache that cannot
 /// write simply behaves like an empty cache, it never blocks the list.
 class FkListDisk {
-  FkListDisk({String? rootOverride}) : _rootOverride = rootOverride;
+  FkListDisk({String? rootOverride}) : _rootOverride = rootOverride {
+    _instances.add(this);
+  }
+
+  /// All live resolvers, so a Settings change can make them re-resolve.
+  static final List<FkListDisk> _instances = [];
+
+  static void resetAll() {
+    for (final disk in _instances) {
+      disk
+        .._resolved = false
+        .._root = null
+        .._resolving = null
+        .._degraded = false
+        .._resolveError = null;
+    }
+  }
 
   final String? _rootOverride;
 
@@ -46,6 +64,9 @@ class FkListDisk {
 
   /// Directory actually used, or a placeholder when nothing is writable.
   String get rootLabel => _root ?? '(不可用)';
+
+  /// Resolved directory, or null when no location is writable.
+  String? get rootPath => _root;
 
   /// True when the primary location was rejected and a fallback was used.
   bool get degraded => _degraded;
@@ -67,16 +88,37 @@ class FkListDisk {
     try {
       if (_rootOverride != null) {
         _root = await _ensureWritable(_rootOverride);
-      } else if (Platform.isWindows) {
-        _root = await _ensureWritable(_windowsPrimary);
-      } else if (Platform.isAndroid) {
-        _root = await _ensureWritable(_androidPrimary);
+      } else {
+        // The configured download directory is the cache root too. An empty
+        // setting keeps the original platform default.
+        final configured = await _configuredRoot();
+        if (configured != null) {
+          _root = await _ensureWritable(configured);
+          if (_root == null && Platform.isAndroid) {
+            await requestAndroidStoragePermissions();
+            _root = await _ensureWritable(configured);
+          }
+        }
         if (_root == null) {
-          _degraded = true;
+          final primary = Platform.isWindows
+              ? _windowsPrimary
+              : Platform.isAndroid
+              ? _androidPrimary
+              : null;
+          if (primary != null) {
+            _root = await _ensureWritable(primary);
+            if (_root == null && Platform.isAndroid) {
+              await requestAndroidStoragePermissions();
+              _root = await _ensureWritable(primary);
+            }
+          }
+        }
+        if (_root == null) {
+          if (Platform.isAndroid || Platform.isWindows) {
+            _degraded = true;
+          }
           _root = await _ensureWritable(await _homeChild());
         }
-      } else {
-        _root = await _ensureWritable(await _homeChild());
       }
     } catch (e) {
       debugPrient('FkListDisk resolve failed: $e');
@@ -86,6 +128,18 @@ class FkListDisk {
     _resolved = true;
     _resolving = null;
     debugPrient('FkListDisk root=$rootLabel degraded=$_degraded');
+  }
+
+  Future<String?> _configuredRoot() async {
+    try {
+      final raw = currentFkCacheRoot().trim();
+      if (raw.isEmpty) {
+        return null;
+      }
+      return raw.replaceAll(RegExp(r'[\\/]+$'), '');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<String> _homeChild() async {
@@ -118,17 +172,53 @@ class FkListDisk {
     if (root == null) {
       return null;
     }
+    return File('$root/lists/${_cacheName(identity)}');
+  }
+
+  File? _legacyFileFor(FkListIdentity identity) {
+    final root = _root;
+    if (root == null) {
+      return null;
+    }
     return File('$root/${identity.fileName}');
   }
 
-  Future<FkDiskPayload?> read(FkListIdentity identity) async {
-    await ensureReady();
-    final file = _fileFor(identity);
-    if (file == null || !await file.exists()) {
+  File? _legacyListsFileFor(FkListIdentity identity) {
+    final root = _root;
+    if (root == null) {
       return null;
     }
+    return File('$root/lists/${identity.fileName}');
+  }
+
+  String _cacheName(FkListIdentity identity) =>
+      identity.fileName.replaceAll('.jsonl', '.bin');
+
+  Future<FkDiskPayload?> read(FkListIdentity identity) async {
+    await ensureReady();
+    var candidate = _fileFor(identity);
+    if (candidate == null) {
+      return null;
+    }
+    File? file = await candidate.exists() ? candidate : null;
+    if (file == null) {
+      for (final legacy in [
+        _legacyListsFileFor(identity),
+        _legacyFileFor(identity),
+      ]) {
+        if (legacy != null && await legacy.exists()) {
+          // One-time compatibility with the pre-`.bin` layouts.
+          file = legacy;
+          break;
+        }
+      }
+    }
+    if (file == null) {
+      return null;
+    }
+    final source = file;
     try {
-      final lines = await file.readAsLines();
+      final lines = await source.readAsLines();
       if (lines.isEmpty) {
         return null;
       }
@@ -212,23 +302,49 @@ class FkListDisk {
       for (var i = 0; i < limit; i++) {
         buffer.writeln(jsonEncode(entries[i].toJson()));
       }
+      await file.parent.create(recursive: true);
       await file.writeAsString(buffer.toString(), flush: true);
     } catch (e) {
       debugPrient('FkListDisk write failed for ${identity.key}: $e');
     }
   }
 
-  Future<void> delete(FkListIdentity identity) async {
-    final file = _fileFor(identity);
-    if (file == null) {
-      return;
-    }
-    try {
-      if (await file.exists()) {
-        await file.delete();
+  /// Size of the cached payload file, 0 when absent.
+  Future<int> fileSize(FkListIdentity identity) async {
+    await ensureReady();
+    for (final file in [
+      _fileFor(identity),
+      _legacyListsFileFor(identity),
+      _legacyFileFor(identity),
+    ]) {
+      if (file == null) {
+        continue;
       }
-    } catch (e) {
-      debugPrient('FkListDisk delete failed for ${identity.key}: $e');
+      try {
+        if (await file.exists()) {
+          return await file.length();
+        }
+      } catch (_) {}
+    }
+    return 0;
+  }
+
+  Future<void> delete(FkListIdentity identity) async {    final files = [
+      _fileFor(identity),
+      _legacyListsFileFor(identity),
+      _legacyFileFor(identity),
+    ];
+    for (final file in files) {
+      if (file == null) {
+        continue;
+      }
+      try {
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (e) {
+        debugPrient('FkListDisk delete failed for ${identity.key}: $e');
+      }
     }
   }
 }

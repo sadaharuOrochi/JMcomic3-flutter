@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../data/fk_data_cache.dart';
 import 'fk_list_cache.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_store.dart';
@@ -38,7 +39,7 @@ class _FkListCacheDebugDialog extends StatefulWidget {
 class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController = TabController(
-    length: 2,
+    length: 3,
     vsync: this,
   );
 
@@ -77,6 +78,7 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
                 tabs: const [
                   Tab(text: '控制'),
                   Tab(text: '状态'),
+                  Tab(text: '数据'),
                 ],
               ),
               const Divider(height: 1),
@@ -89,6 +91,7 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
                       onPickPage: widget.onPickPage,
                     ),
                     _StatusTab(identity: widget.identity),
+                    const _DataTab(),
                   ],
                 ),
               ),
@@ -156,8 +159,8 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
             child: const Text('清除本列表缓存'),
           ),
           FilledButton(
-            onPressed: () => cache.ensurePreload(widget.identity),
-            child: const Text('重新预加载'),
+            onPressed: () => cache.continuePreload(widget.identity),
+            child: const Text('继续预加载'),
           ),
         ],
       ),
@@ -324,6 +327,7 @@ class _StatusTab extends StatelessWidget {
   Widget _body(BuildContext context, FkSlot slot) {
     final disk = FkListCache.instance.store.disk;
     final preload = slot.preload;
+    final cover = FkListCache.instance.coverPrefetchStats;
     final segments = slot.segmentRanges();
     final pages = FkListCache.instance.cachedPages(identity);
     return Column(
@@ -367,6 +371,33 @@ class _StatusTab extends StatelessWidget {
         _kv(context, '下次请求', preload.nextRequestLabel),
         if (preload.stopReason.isNotEmpty)
           _kv(context, '停止原因', preload.stopReason),
+        const SizedBox(height: 12),
+        _section(context, '列表图片预加载'),
+        _kv(
+          context,
+          '成功 / 失败',
+          '${cover.success} / ${cover.failed}',
+        ),
+        _kv(
+          context,
+          '进行中 / 待处理',
+          '${cover.active} / ${cover.pending}',
+        ),
+        _kv(
+          context,
+          '总数 / 当前页',
+          '${cover.total} · ${cover.page > 0 ? '第 ${cover.page} 页' : '—'}',
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: cover.failed > 0
+                ? () => FkListCache.instance.retryFailedCoverPrefetch()
+                : null,
+            icon: const Icon(Icons.replay, size: 18),
+            label: Text('重试失败图片（${cover.failed}）'),
+          ),
+        ),
         const SizedBox(height: 12),
         _section(context, '存储'),
         _kv(context, '落盘目录', disk.rootLabel),
@@ -417,6 +448,118 @@ class _StatusTab extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// Data tab: every backend read that goes through [FkDataCache], with the
+/// background refresh progress (cached payload first, refresh in the back).
+class _DataTab extends StatelessWidget {
+  const _DataTab();
+
+  @override
+  Widget build(BuildContext context) {
+    final cache = FkDataCache.instance;
+    final theme = Theme.of(context);
+    return ValueListenableBuilder<int>(
+      valueListenable: cache.revision,
+      builder: (context, _, _) {
+        final stats = cache.stats;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '数据接口：先展示缓存，过期后在后台异步刷新。',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '已记录 ${stats.length} 个接口',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (stats.isEmpty)
+                Text('（暂无数据请求）', style: theme.textTheme.bodySmall)
+              else
+                for (final stat in stats) _row(context, stat),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _row(BuildContext context, FkDataStat stat) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final color = stat.running
+        ? scheme.primary
+        : stat.lastOk == false
+        ? scheme.error
+        : scheme.onSurfaceVariant;
+    final state = stat.running
+        ? '更新中…'
+        : stat.lastOk == null
+        ? '未请求'
+        : stat.lastOk!
+        ? '成功'
+        : '失败';
+    final updatedAt = stat.updatedAt;
+    final age = updatedAt == null ? '' : ' · ${_age(updatedAt)}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            stat.running
+                ? Icons.sync
+                : stat.lastOk == false
+                ? Icons.error_outline
+                : Icons.check_circle_outline,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  stat.keyLabel,
+                  style: theme.textTheme.bodySmall,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '$state$age${stat.error.isEmpty ? '' : ' · ${stat.error}'}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(color: color),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _age(DateTime at) {
+    final diff = DateTime.now().difference(at);
+    if (diff.inMinutes < 1) {
+      return '刚刚';
+    }
+    if (diff.inHours < 1) {
+      return '${diff.inMinutes} 分钟前';
+    }
+    if (diff.inDays < 1) {
+      return '${diff.inHours} 小时前';
+    }
+    return '${diff.inDays} 天前';
+  }
 }
 
 /// Asks before deleting the cached pages of a list.

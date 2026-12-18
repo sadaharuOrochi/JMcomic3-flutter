@@ -11,7 +11,10 @@ import 'bridge/response_cache.dart';
 
 import 'package:flutter/services.dart';
 import 'package:jmcomic3/basic/log.dart';
-import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
+import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
+import 'package:jmcomic3/fk_ext/fk_flags.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
+import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
 
 import 'method_response_decoder.dart';
 import 'entities.dart';
@@ -66,19 +69,18 @@ class Methods {
     String key,
     String method,
     Object params,
-    T Function(Map<String, dynamic>) mapper,
-  ) async {
-    T? decoded;
-    final response = await cache.load(
-      key,
-      () => _invoke(method, params),
-      allowStaleOnError: true,
-      validate: (value) =>
-          decoded = decodeEntityResponse(value, method, mapper),
+    T Function(Map<String, dynamic>) mapper, {
+    String label = '',
+    bool forceRefresh = false,
+  }) async {
+    final raw = await FkDataCache.instance.load(
+      '$method|$key',
+      ttl: cache.ttl,
+      label: label.isEmpty ? method : label,
+      forceRefresh: forceRefresh,
+      fetch: () => _invoke(method, params),
     );
-    // The loading caller already decoded its response before caching. Cache
-    // hits and joined requests each create their own mutable entity instance.
-    return decoded ?? decodeEntityResponse(response, method, mapper);
+    return decodeEntityResponse(raw, method, mapper);
   }
 
   Future<String> _changeRoute(String method, String value) async {
@@ -95,8 +97,6 @@ class Methods {
     _comicsCache.clear();
     _albumCache.clear();
     _coverCache.clear();
-    // Cached browse/search lists belong to the previous account/settings.
-    FkListCache.instance.clearAll();
   }
 
   void _evictAlbumCache(int comicId) =>
@@ -117,8 +117,14 @@ class Methods {
     return _invoke("load_property", propertyKey);
   }
 
-  Future<TagBlockState> tagBlock() =>
-      _entity('tag_block', '', TagBlockState.fromJson);
+  Future<TagBlockState> tagBlock() => _cachedEntity(
+    _categoriesCache,
+    'tag_block',
+    'tag_block',
+    '',
+    TagBlockState.fromJson,
+    label: '标签屏蔽',
+  );
 
   Future<void> setTagBlock(
     Set<String> tags, {
@@ -143,7 +149,7 @@ class Methods {
       "categories_slug": normalizedSlug,
       "sort_by": sortBy.value,
       "page": page,
-    }, ComicsResponse.fromJson);
+    }, ComicsResponse.fromJson, label: '浏览列表 $normalizedSlug 第$page页');
   }
 
   Future<ComicsResponse> comicSearch(
@@ -151,19 +157,71 @@ class Methods {
     SortBy sortBy,
     int page,
   ) async {
-    return _entity("comic_search", {
+    final key = "$searchQuery|${sortBy.value}|$page";
+    return _cachedEntity(_comicsCache, key, 'comic_search', {
       "search_query": searchQuery,
       "sort_by": sortBy.value,
       "page": page,
-    }, ComicsResponse.fromJson);
+    }, ComicsResponse.fromJson, label: '搜索 "$searchQuery" 第$page页');
   }
 
-  Future<ComicsResponse> pageViewLog(int page) =>
-      _entity('page_view_log', page, ComicsResponse.fromJson);
+  /// Network-only list read used by the update check (bypasses all caches).
+  Future<ComicsResponse> comicsFresh(
+    String slug,
+    SortBy sortBy,
+    int page,
+  ) async {
+    return decodeEntityResponse(
+      await _invoke('comics', {
+        'categories_slug': slug.trim(),
+        'sort_by': sortBy.value,
+        'page': page,
+      }),
+      'comics',
+      ComicsResponse.fromJson,
+    );
+  }
+
+  /// Network-only search read used by the update check.
+  Future<ComicsResponse> comicSearchFresh(
+    String searchQuery,
+    SortBy sortBy,
+    int page,
+  ) async {
+    return decodeEntityResponse(
+      await _invoke('comic_search', {
+        'search_query': searchQuery,
+        'sort_by': sortBy.value,
+        'page': page,
+      }),
+      'comic_search',
+      ComicsResponse.fromJson,
+    );
+  }
+
+  Future<ComicsResponse> pageViewLog(int page) async {
+    await FkViewLog.instance.init();
+    const pageSize = 60;
+    final all = FkViewLog.instance.all;
+    final from = (page - 1) * pageSize;
+    final List<FkViewLogEntry> slice = from >= all.length
+        ? const <FkViewLogEntry>[]
+        : all.sublist(from, (from + pageSize).clamp(0, all.length));
+    return ComicsResponse.fromJson({
+      'search_query': '',
+      'total': all.length,
+      'page_size': pageSize,
+      'content': [for (final entry in slice) entry.comic.toJson()],
+    });
+  }
 
   Future<dynamic> deleteViewLogByComicId(int comicId) async {
-    final rsp = await _invoke("delete_view_log_by_comic_id", comicId);
-    return rsp;
+    await FkViewLog.instance.remove(comicId);
+    try {
+      return await _invoke("delete_view_log_by_comic_id", comicId);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<CategoriesResponse> categories() async {
@@ -173,6 +231,7 @@ class Methods {
       'categories',
       '',
       CategoriesResponse.fromJson,
+      label: '分类',
     );
   }
 
@@ -209,37 +268,60 @@ class Methods {
         'album',
         params,
         AlbumResponse.fromJson,
+        label: '详情 $id',
       );
     }
-    return _entity('album', params, AlbumResponse.fromJson);
+    return _cachedEntity(
+      _albumCache,
+      cacheKey,
+      'album',
+      params,
+      AlbumResponse.fromJson,
+      label: '详情 $id',
+      forceRefresh: forceRefresh,
+    );
   }
 
   /// API publication date, separate from the core album request.
   Future<int?> albumListingDate(int id, {String? name}) async {
-    final value = jsonDecode(
-      await _invoke('album_listing_date', {
+    final raw = await FkDataCache.instance.load(
+      'album_listing_date|$id',
+      ttl: const Duration(hours: 24),
+      label: '上架日期 $id',
+      fetch: () => _invoke('album_listing_date', {
         'id': id,
         if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
       }),
     );
+    final value = jsonDecode(raw);
     if (value == null) return null;
     if (value is int && value > 0) return value;
     throw const FormatException('Invalid album listing date');
   }
 
-  Future<ChapterResponse> chapter(int id) =>
-      _entity('chapter', id, ChapterResponse.fromJson);
+  Future<ChapterResponse> chapter(int id) => _cachedEntity(
+    _albumCache,
+    'chapter|$id',
+    'chapter',
+    id,
+    ChapterResponse.fromJson,
+    label: '章节 $id',
+  );
 
   Future<CommentPage> forum(String? mode, int? aid, int? uid, int page) async {
-    return _entity('forum', {
+    final key = "$mode|$aid|$uid|$page";
+    return _cachedEntity(_albumCache, 'forum|$key', 'forum', {
       "mode": mode,
       "aid": aid,
       "uid": uid,
       "page": page,
-    }, CommentPage.fromJson);
+    }, CommentPage.fromJson, label: '评论 $aid 第$page页');
   }
 
   Future<Favorite> favorites(int folderId, int page, String o) async {
+    if (fkGuestOnly) {
+      return FkLocalFavorites.instance.page(folderId, page, o);
+    }
     return _entity('favorites', {
       'folder_id': folderId,
       'page': page,
@@ -247,45 +329,122 @@ class Methods {
     }, Favorite.fromJson);
   }
 
-  Future<Favorite> favorite() => _entity('favorite', '', Favorite.fromJson);
+  Future<Favorite> favorite() async {
+    if (fkGuestOnly) {
+      return FkLocalFavorites.instance.page(0, 1, 'mr');
+    }
+    return _entity('favorite', '', Favorite.fromJson);
+  }
 
-  Future<ActionResponse> setFavorite(int aid) async {
+  /// Toggles the local favorite flag for [aid].
+  ///
+  /// [comic] carries the metadata the local store needs to list the entry.
+  Future<ActionResponse> setFavorite(int aid, {ComicSimple? comic}) async {
+    if (fkGuestOnly) {
+      var now = FkLocalFavorites.instance.isFavorite(aid);
+      if (comic != null) {
+        now = FkLocalFavorites.instance.toggle(comic);
+      } else if (now) {
+        FkLocalFavorites.instance.remove(aid);
+        now = false;
+      }
+      return ActionResponse(
+        status: 'ok',
+        msg: '',
+        type: now ? 'add' : 'remove',
+      );
+    }
     final rsp = await _invoke("set_favorite", aid);
     _evictAlbumCache(aid);
     return decodeEntityResponse(rsp, "set_favorite", ActionResponse.fromJson);
   }
 
   Future createFavoriteFolder(String name) async {
+    if (fkGuestOnly) {
+      FkLocalFavorites.instance.createFolder(name);
+      return 'ok';
+    }
     return _invoke("create_favorite_folder", name);
   }
 
   Future deleteFavoriteFolder(int folderId) async {
+    if (fkGuestOnly) {
+      FkLocalFavorites.instance.deleteFolder(folderId);
+      return 'ok';
+    }
     return _invoke("delete_favorite_folder", folderId);
   }
 
   Future comicFavoriteFolderMove(int comicId, int folderId) async {
+    if (fkGuestOnly) {
+      FkLocalFavorites.instance.move(comicId, folderId);
+      return 'ok';
+    }
     return _invoke("comic_favorite_folder_move", [comicId, folderId]);
   }
 
   Future renameFavoriteFolder(int folderId, String name) async {
+    if (fkGuestOnly) {
+      FkLocalFavorites.instance.renameFolder(folderId, name);
+      return 'ok';
+    }
     return _invoke("rename_favorite_folder", ["$folderId", name]);
   }
 
-  Future<GamePage> games(int page) => _entity('games', page, GamePage.fromJson);
+  Future<GamePage> games(int page) => _cachedEntity(
+    _categoriesCache,
+    'games|$page',
+    'games',
+    page,
+    GamePage.fromJson,
+    label: '游戏 第$page页',
+  );
 
-  Future updateViewLog(int id, int lastViewChapterId, int lastViewPage) {
-    return _invoke("update_view_log", {
-      "id": id,
-      "last_view_chapter_id": lastViewChapterId,
-      "last_view_page": lastViewPage,
-    });
+  Future updateViewLog(
+    int id,
+    int lastViewChapterId,
+    int lastViewPage, {
+    ComicBasic? comic,
+  }) async {
+    if (comic != null) {
+      await FkViewLog.instance.recordProgress(
+        comic,
+        lastViewChapterId,
+        lastViewPage,
+      );
+    }
+    try {
+      return await _invoke("update_view_log", {
+        "id": id,
+        "last_view_chapter_id": lastViewChapterId,
+        "last_view_page": lastViewPage,
+      });
+    } catch (_) {
+      // Local history is authoritative; the backend copy is best-effort.
+      return null;
+    }
   }
 
-  Future<ViewLog?> findViewLog(int id) =>
-      _nullableEntity('find_view_log', id, ViewLog.fromJson);
+  Future<ViewLog?> findViewLog(int id) async {
+    await FkViewLog.instance.init();
+    final local = FkViewLog.instance.find(id);
+    if (local != null) {
+      return local;
+    }
+    final raw = await FkDataCache.instance.load(
+      'find_view_log|$id',
+      ttl: const Duration(minutes: 1),
+      label: '阅读进度 $id',
+      fetch: () => _invoke('find_view_log', id),
+    );
+    return decodeNullableEntityResponse(raw, 'find_view_log', ViewLog.fromJson);
+  }
 
   Future cleanAllCache() async {
     final rsp = await _invoke("clean_all_cache", "params");
+    // Stored caches are solidified user data; only in-memory response caches
+    // are dropped here. Deleting stored lists/detail payloads is explicit,
+    // from the cache list screens.
     _clearResponseCaches();
     return rsp;
   }
@@ -426,8 +585,13 @@ class Methods {
     return _invoke("load_password", "");
   }
 
-  Future clearViewLog() {
-    return _invoke("clear_view_log", "");
+  Future clearViewLog() async {
+    await FkViewLog.instance.clear();
+    try {
+      return await _invoke("clear_view_log", "");
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<SearchHistory>> lastSearchHistories(int count) async {
@@ -435,7 +599,17 @@ class Methods {
       // 调用方用 0 表示不展示搜索历史；直接在 Dart 侧短路，避免一次无意义桥接调用。
       return const <SearchHistory>[];
     }
-    return _entities('last_search_histories', '$count', SearchHistory.fromJson);
+    final raw = await FkDataCache.instance.load(
+      'last_search_histories|$count',
+      ttl: const Duration(hours: 12),
+      label: '搜索历史',
+      fetch: () => _invoke('last_search_histories', '$count'),
+    );
+    return decodeEntityListResponse(
+      raw,
+      'last_search_histories',
+      SearchHistory.fromJson,
+    );
   }
 
   /// Download list
@@ -662,8 +836,14 @@ class Methods {
 
   Future<IsPro> isPro() => _entity('is_pro', '', IsPro.fromJson);
 
-  Future<ProInfoAll> proInfoAll() =>
-      _entity('pro_info_all', '', ProInfoAll.fromJson);
+  Future<ProInfoAll> proInfoAll() => _cachedEntity(
+    _albumCache,
+    'pro_info_all',
+    'pro_info_all',
+    '',
+    ProInfoAll.fromJson,
+    label: 'Pro 信息',
+  );
 
   Future reloadPro() {
     return _invoke("reload_pro", "");
@@ -811,18 +991,24 @@ class Methods {
     return _invoke("daily", uid);
   }
 
-  Future<WeekData> week(int page) =>
-      _entity('week', {'page': page}, WeekData.fromJson);
+  Future<WeekData> week(int page) => _cachedEntity(
+    _categoriesCache,
+    'week|$page',
+    'week',
+    {'page': page},
+    WeekData.fromJson,
+    label: '周表 第$page页',
+  );
 
   Future<WeekFilterResponse> weekFilter(
     String categoryId,
     String typeId,
     int page,
   ) async {
-    return _entity('week_filter', {
+    return _cachedEntity(_categoriesCache, '$categoryId|$typeId|$page', 'week_filter', {
       "category_id": categoryId,
       "type_id": typeId,
       "page": page,
-    }, WeekFilterResponse.fromJson);
+    }, WeekFilterResponse.fromJson, label: '周表筛选 第$page页');
   }
 }

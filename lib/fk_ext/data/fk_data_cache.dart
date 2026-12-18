@@ -1,0 +1,458 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:jmcomic3/basic/log.dart';
+
+import '../list_cache/fk_list_disk.dart';
+
+/// One cached data request, shown in the debug dialog.
+class FkDataStat {
+  FkDataStat({required this.key, required this.label});
+
+  final String key;
+  final String label;
+
+  bool loaded = false;
+  bool running = false;
+  bool? lastOk;
+  DateTime? updatedAt;
+  DateTime? lastAttemptAt;
+  String error = '';
+
+  /// Size of the cached JSON payload, when known.
+  int bytes = 0;
+
+  /// First time this payload was stored.
+  DateTime? createdAt;
+
+  /// Number of list entries inside the payload (0 for scalars/objects).
+  int entryCount = 0;
+
+  String get keyLabel => label.isEmpty ? key : label;
+}
+
+class _FkDataEntry {
+  const _FkDataEntry(
+    this.raw,
+    this.updatedAt,
+    this.createdAt,
+    this.entryCount,
+  );
+
+  final String raw;
+  final int updatedAt;
+  final int createdAt;
+  final int entryCount;
+
+  bool isOlderThan(Duration ttl) =>
+      DateTime.now().millisecondsSinceEpoch - updatedAt > ttl.inMilliseconds;
+}
+
+/// Generic stale-while-revalidate store for backend JSON payloads.
+///
+/// Everything is persisted as a JSON file under the same directory as the list
+/// cache (`<root>/data/<md5(key)>.json`), so a restart shows the previous
+/// payload immediately and only refreshes it with one background request per
+/// key. Nothing here blocks a build: a cached value is always returned first.
+class FkDataCache {
+  FkDataCache({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+
+  static final FkDataCache instance = FkDataCache();
+
+  final FkListDisk _disk;
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  final List<FkDataStat> stats = [];
+
+  final Map<String, _FkDataEntry> _memory = {};
+  final Map<String, Future<void>> _refreshing = {};
+  Future<String?>? _dirFuture;
+
+  Future<void> init() async {
+    await _dir();
+  }
+
+  /// Forces the next operation to resolve the (possibly changed) cache root.
+  void resetRoot() {
+    _dirFuture = null;
+  }
+
+  FkDataStat statOf(String key, [String label = '']) {
+    for (final stat in stats) {
+      if (stat.key == key) {
+        return stat;
+      }
+    }
+    final created = FkDataStat(key: key, label: label);
+    stats.insert(0, created);
+    return created;
+  }
+
+  Future<String?> _dir() {
+    return _dirFuture ??= () async {
+      await _disk.ensureReady();
+      final root = _disk.rootPath;
+      if (root == null) {
+        return null;
+      }
+      try {
+        for (final bucket in _buckets) {
+          final dir = Directory('$root/$bucket');
+          if (!await dir.exists()) {
+            await dir.create(recursive: true);
+          }
+        }
+        return root;
+      } catch (e) {
+        debugPrient('FkDataCache directory failed: $e');
+        return null;
+      }
+    }();
+  }
+
+  static const _buckets = ['api_list', 'api_detail', 'api_other'];
+
+  String _bucketForKey(String key) {
+    for (final prefix in const [
+      'album|',
+      'chapter|',
+      'forum|',
+      'album_listing_date|',
+      'find_view_log|',
+    ]) {
+      if (key.startsWith(prefix)) {
+        return 'api_detail';
+      }
+    }
+    for (final prefix in const [
+      'comics|',
+      'comic_search|',
+      'page_view_log|',
+      'categories|',
+      'week|',
+      'week_filter|',
+      'games|',
+      'tag_block|',
+      'last_search_histories|',
+    ]) {
+      if (key.startsWith(prefix)) {
+        return 'api_list';
+      }
+    }
+    return 'api_other';
+  }
+
+  File _file(String root, String key) {
+    final name = md5.convert(utf8.encode(key)).toString();
+    return File('$root/${_bucketForKey(key)}/$name.bin');
+  }
+
+  List<File> _legacyFiles(String root, String key) {
+    final name = md5.convert(utf8.encode(key)).toString();
+    return [
+      File('$root/api_legacy/$name.bin'),
+      File('$root/api_legacy/$name.json'),
+      File('$root/data/$name.json'),
+    ];
+  }
+
+  /// Returns the cached payload for [key], starting a refresh when it is older
+  /// than [ttl]. The first call for a key waits for the backend once.
+  ///
+  /// [forceRefresh] makes the refresh await instead of serving the old payload,
+  /// but a failed refresh still falls back to whatever is on disk.
+  Future<String> load(
+    String key, {
+    required Duration ttl,
+    required Future<String> Function() fetch,
+    String label = '',
+    bool forceRefresh = false,
+  }) async {
+    final stat = statOf(key, label);
+    final cached = await _read(key, stat);
+    if (cached == null) {
+      return _fetchNow(key, stat, fetch);
+    }
+    if (forceRefresh) {
+      final started = _refresh(key, stat, fetch, replaceMemory: true);
+      await started;
+      final refreshed = await _read(key, stat);
+      if (refreshed != null) {
+        return refreshed.raw;
+      }
+      return cached.raw;
+    }
+    if (cached.isOlderThan(ttl)) {
+      unawaited(_refresh(key, stat, fetch));
+    }
+    return cached.raw;
+  }
+
+  Future<void> clear() async {
+    _memory.clear();
+    _refreshing.clear();
+    for (final stat in stats) {
+      stat
+        ..loaded = false
+        ..running = false
+        ..lastOk = null
+        ..updatedAt = null
+        ..lastAttemptAt = null
+        ..bytes = 0
+        ..createdAt = null
+        ..entryCount = 0
+        ..error = '';
+    }
+    final dir = await _dir();
+    if (dir != null) {
+      try {
+        for (final bucket in [..._buckets, 'data', 'api_legacy']) {
+          final bucketDir = Directory('$dir/$bucket');
+          if (await bucketDir.exists()) {
+            await bucketDir.delete(recursive: true);
+          }
+        }
+        for (final bucket in _buckets) {
+          await Directory('$dir/$bucket').create(recursive: true);
+        }
+      } catch (e) {
+        debugPrient('FkDataCache clear failed: $e');
+      }
+    }
+    _bump();
+  }
+
+  /// Newest cached entry whose key starts with [prefix], if any.
+  FkDataStat? statWithPrefix(String prefix) {
+    FkDataStat? best;
+    for (final stat in stats) {
+      if (!stat.key.startsWith(prefix)) {
+        continue;
+      }
+      if (best == null ||
+          (stat.updatedAt?.isAfter(
+                best.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
+              ) ??
+              false)) {
+        best = stat;
+      }
+    }
+    return best;
+  }
+
+  /// Drops every cached entry whose key starts with [prefix].
+  Future<void> removeWithPrefix(String prefix) async {
+    final keys = <String>{
+      for (final key in _memory.keys)
+        if (key.startsWith(prefix)) key,
+      for (final stat in stats)
+        if (stat.key.startsWith(prefix)) stat.key,
+    };
+    if (keys.isEmpty) {
+      return;
+    }
+    final dir = await _dir();
+    for (final key in keys) {
+      _memory.remove(key);
+      if (dir != null) {
+        try {
+          for (final file in [
+            _file(dir, key),
+            ..._legacyFiles(dir, key),
+          ]) {
+            if (await file.exists()) {
+              await file.delete();
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    stats.removeWhere((stat) => keys.contains(stat.key));
+    _bump();
+  }
+
+  Future<String> _fetchNow(
+    String key,
+    FkDataStat stat,
+    Future<String> Function() fetch,
+  ) {
+    final pending = _refreshing[key];
+    if (pending != null) {
+      return pending.then((_) async {
+        final entry = await _read(key, stat);
+        if (entry == null) {
+          throw StateError('数据请求失败：${stat.error}');
+        }
+        return entry.raw;
+      });
+    }
+    final started = _refresh(key, stat, fetch, replaceMemory: true);
+    return started.then((_) async {
+      final entry = await _read(key, stat);
+      if (entry == null) {
+        throw StateError('数据请求失败：${stat.error}');
+      }
+      return entry.raw;
+    });
+  }
+
+  Future<void> _refresh(
+    String key,
+    FkDataStat stat,
+    Future<String> Function() fetch, {
+    bool replaceMemory = false,
+  }) {
+    final pending = _refreshing[key];
+    if (pending != null) {
+      return pending;
+    }
+    final future = () async {
+      stat
+        ..running = true
+        ..lastAttemptAt = DateTime.now();
+      _bump();
+      try {
+        final raw = await fetch();
+        final at = DateTime.now().millisecondsSinceEpoch;
+        final count = _countEntries(raw);
+        final previous = _memory[key];
+        final created = replaceMemory || previous == null
+            ? at
+            : previous.createdAt;
+        // Session-stable cache: a background refresh only replaces the on-disk
+        // payload. The running session keeps its snapshot; the new data becomes
+        // visible on the next launch (explicit forceRefresh updates it now).
+        if (replaceMemory || previous == null) {
+          _memory[key] = _FkDataEntry(raw, at, created, count);
+        }
+        stat
+          ..loaded = true
+          ..lastOk = true
+          ..updatedAt = DateTime.fromMillisecondsSinceEpoch(at)
+          ..createdAt = DateTime.fromMillisecondsSinceEpoch(created)
+          ..entryCount = count
+          ..bytes = raw.length
+          ..error = '';
+        await _write(key, raw, at, created);
+      } catch (e) {
+        stat
+          ..lastOk = false
+          ..error = '$e';
+        debugPrient('FkDataCache refresh failed [$key]: $e');
+      } finally {
+        stat.running = false;
+        _refreshing.remove(key);
+        _bump();
+      }
+    }();
+    _refreshing[key] = future;
+    return future;
+  }
+
+  Future<_FkDataEntry?> _read(String key, FkDataStat stat) async {
+    final memory = _memory[key];
+    if (memory != null) {
+      stat.loaded = true;
+      return memory;
+    }
+    final dir = await _dir();
+    if (dir == null) {
+      return null;
+    }
+    var file = _file(dir, key);
+    try {
+      if (!await file.exists()) {
+        File? legacy;
+        for (final candidate in _legacyFiles(dir, key)) {
+          if (await candidate.exists()) {
+            legacy = candidate;
+            break;
+          }
+        }
+        if (legacy == null) {
+          return null;
+        }
+        // One-time compatibility with the old JSON directories.
+        file = legacy;
+      }
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) {
+        return null;
+      }
+      final raw = decoded['d'];
+      final at = decoded['u'];
+      final created = decoded['c'];
+      if (raw is! String) {
+        return null;
+      }
+      final updatedAt = at is int ? at : 0;
+      final createdAt = created is int && created > 0 ? created : updatedAt;
+      final count = _countEntries(raw);
+      final entry = _FkDataEntry(raw, updatedAt, createdAt, count);
+      _memory[key] = entry;
+      stat
+        ..loaded = true
+        ..lastOk = true
+        ..bytes = raw.length
+        ..entryCount = count
+        ..createdAt = createdAt > 0
+            ? DateTime.fromMillisecondsSinceEpoch(createdAt)
+            : null
+        ..updatedAt = at is int
+            ? DateTime.fromMillisecondsSinceEpoch(at)
+            : null;
+      return entry;
+    } catch (e) {
+      debugPrient('FkDataCache read failed [$key]: $e');
+      return null;
+    }
+  }
+
+  Future<void> _write(String key, String raw, int at, int created) async {
+    final dir = await _dir();
+    if (dir == null) {
+      return;
+    }
+    try {
+      final file = _file(dir, key);
+      await file.writeAsString(
+        jsonEncode({'u': at, 'c': created, 'd': raw}),
+        flush: true,
+      );
+    } catch (e) {
+      debugPrient('FkDataCache write failed [$key]: $e');
+    }
+  }
+
+  static int _countEntries(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.length;
+      }
+      if (decoded is Map) {
+        for (final key in const [
+          'list',
+          'content',
+          'categories',
+          'series',
+          'comments',
+          'items',
+          'images',
+        ]) {
+          final value = decoded[key];
+          if (value is List) {
+            return value.length;
+          }
+        }
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  void _bump() {
+    revision.value = revision.value + 1;
+  }
+}

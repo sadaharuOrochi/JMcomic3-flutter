@@ -92,6 +92,8 @@ class FkPreloadState {
   int failed = 0;
   String stopReason = '';
   DateTime? nextRequestAt;
+  DateTime? requestStartedAt;
+  int requestingPage = 0;
 
   final List<FkRequestLogEntry> recent = [];
 
@@ -101,6 +103,9 @@ class FkPreloadState {
       recent.removeRange(10, recent.length);
     }
   }
+
+  /// Result of the most recent request, or null before the first one.
+  bool? get lastRequestOk => recent.isEmpty ? null : recent.first.ok;
 
   /// Human readable countdown for the debug dialog.
   String get nextRequestLabel {
@@ -123,5 +128,7 @@ class FkPreloadState {
     failed = 0;
     stopReason = '';
     nextRequestAt = null;
+    requestStartedAt = null;
+    requestingPage = 0;
   }
 }

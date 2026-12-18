@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/image_cache_stats.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/basic/page_image_provider.dart';
 
@@ -18,6 +19,9 @@ class _ImageCacheScreenState extends State<ImageCacheScreen> {
   final Set<String> _selected = {};
   bool _loading = true;
   bool _cleaning = false;
+  bool _clearingPublic = false;
+  int _publicFiles = 0;
+  int _publicBytes = 0;
   String? _error;
 
   @override
@@ -35,9 +39,12 @@ class _ImageCacheScreenState extends State<ImageCacheScreen> {
     }
     try {
       final days = await methods.imageCacheStats();
+      final publicStats = await FkImageCache.instance.stats();
       if (!mounted) return;
       setState(() {
         _days = days;
+        _publicFiles = publicStats.files;
+        _publicBytes = publicStats.bytes;
         _selected.removeWhere((date) => !days.any((day) => day.date == date));
       });
     } catch (error) {
@@ -63,6 +70,45 @@ class _ImageCacheScreenState extends State<ImageCacheScreen> {
       if (mounted) setState(() => _error = '$error');
     } finally {
       if (mounted) setState(() => _cleaning = false);
+    }
+  }
+
+  Future<void> _clearPublic() async {
+    if (_clearingPublic) return;
+    final l10n = context.l10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('清空公共图片缓存', en: 'Clear public image cache')),
+        content: Text(
+          l10n.tr(
+            '将删除公共目录里的图片副本（后缀 .jmc），已下载漫画不受影响。离线时这些副本可免请求直接显示。确定清空？',
+            en: 'This removes the image copies (.jmc) in the public directory. Downloaded comics are kept. These copies let pages load offline without a request. Clear?',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('确定清空', en: 'Clear')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _clearingPublic = true);
+    try {
+      await FkImageCache.instance.clear();
+      clearAllImageMemoryCaches();
+      if (!mounted) return;
+      await _load();
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _clearingPublic = false);
     }
   }
 
@@ -140,6 +186,98 @@ class _ImageCacheScreenState extends State<ImageCacheScreen> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: Card(
+                      margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      color: colors.surfaceContainerLow,
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: 32,
+                              child: Icon(
+                                Icons.folder_open_outlined,
+                                size: 24,
+                                color: colors.tertiary,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    l10n.tr(
+                                      '公共图片缓存（.${FkImageCache.extension}）',
+                                      en:
+                                          'Public image cache (.${FkImageCache.extension})',
+                                    ),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleSmall,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${formatCacheBytes(_publicBytes)} · '
+                                    '${l10n.tr('$_publicFiles 个文件', en: '$_publicFiles files')}',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    FkImageCache.instance.rootLabel,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    l10n.tr(
+                                      '在线看过的图片和离线下载的页图都会在这里留一份副本，断网或后端缓存失效时直接使用；后缀不是图片格式，系统相册不会收录。',
+                                      en:
+                                          'Viewed online images and downloaded pages are copied here and used directly when offline or when the backend cache misses. The non-image suffix keeps the gallery from indexing them.',
+                                    ),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      onPressed:
+                                          busy ||
+                                              _clearingPublic ||
+                                              _publicFiles == 0
+                                          ? null
+                                          : _clearPublic,
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        l10n.tr(
+                                          '清空公共缓存',
+                                          en: 'Clear public cache',
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),

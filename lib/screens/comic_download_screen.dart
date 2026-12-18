@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/theme.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 import 'components/feedback.dart';
@@ -102,6 +105,13 @@ class _ComicDownloadScreenState
         _applyTask(task);
         _loaded = true;
       });
+      // Mirror completed chapters into the unified detail cache
+      // (`data/detail/<chapter>/<sha>.jmc`), same store as detail images.
+      for (final chapter in _series) {
+        if (_existing[chapter.id]?.dlStatus == 1) {
+          unawaited(FkImageCache.instance.mirrorChapterPages(chapter.id));
+        }
+      }
     } catch (_) {
       if (mounted && generation == _taskGeneration) {
         setState(() => _loadFailed = true);

@@ -29,16 +29,6 @@ class ComicDetailHeader extends StatefulWidget {
 }
 
 class _ComicDetailHeaderState extends State<ComicDetailHeader> {
-  bool _tagsExpanded = false;
-
-  @override
-  void didUpdateWidget(covariant ComicDetailHeader oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.album.id != widget.album.id) {
-      _tagsExpanded = false;
-    }
-  }
-
   @override
   Widget build(BuildContext context) => FutureBuilder<int?>(
     future: widget.listingDateFuture,
@@ -243,7 +233,7 @@ class _ComicDetailHeaderState extends State<ComicDetailHeader> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    for (final tag in _tagsExpanded ? tags : tags.take(7))
+                    for (final tag in tags)
                       _DetailChip(
                         label: tag,
                         background: _tagColor(
@@ -260,19 +250,6 @@ class _ComicDetailHeaderState extends State<ComicDetailHeader> {
                       ),
                   ],
                 ),
-                if (tags.length > 7)
-                  _DetailExpandButton(
-                    key: const Key('comic-detail-tags-expand'),
-                    expanded: _tagsExpanded,
-                    text: _tagsExpanded
-                        ? context.l10n.tr('收起标签', en: 'Collapse tags')
-                        : context.l10n.tr(
-                            '展开全部 ${tags.length - 7} 个标签',
-                            en: 'Show ${tags.length - 7} more tags',
-                          ),
-                    onPressed: () =>
-                        setState(() => _tagsExpanded = !_tagsExpanded),
-                  ),
               ],
               if (description.isNotEmpty) ...[
                 const SizedBox(height: 16),

@@ -1,6 +1,7 @@
 import 'package:event/event.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/fk_ext/search/fk_search_history.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 import 'package:jmcomic3/screens/components/dialogs.dart';
@@ -76,6 +77,11 @@ class _ComicFloatingSearchBarScreenState
     final query = normalizeSearchPanelQuery(value);
     widget.controller.hide();
     if (query != null && widget.onQuery != null) {
+      // Local record first: the panel must keep it even if the backend call
+      // later fails, and the same query is merged with the backend copy.
+      FkSearchHistory.instance.record(query).then((_) {
+        searchHistories = FkSearchHistory.instance.all;
+      });
       widget.onQuery!(query);
     }
   }
@@ -114,7 +120,12 @@ class _ComicFloatingSearchBarScreenState
           );
           if (confirmed) {
             try {
-              await methods.clearAllSearchLog();
+              await FkSearchHistory.instance.clear();
+              try {
+                await methods.clearAllSearchLog();
+              } catch (_) {
+                // Backend copy is best-effort; the local panel is authoritative.
+              }
               _histories.clear();
               _event.broadcast();
             } catch (error) {
@@ -148,7 +159,12 @@ class _ComicFloatingSearchBarScreenState
               );
               if (confirmed) {
                 try {
-                  await methods.clearASearchLog(e.searchQuery);
+                  await FkSearchHistory.instance.remove(e.searchQuery);
+                  try {
+                    await methods.clearASearchLog(e.searchQuery);
+                  } catch (_) {
+                    // Keep the local removal even when the backend is offline.
+                  }
                   _histories.removeWhere(
                     (entry) => entry.searchQuery == e.searchQuery,
                   );

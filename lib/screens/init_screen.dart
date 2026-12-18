@@ -7,6 +7,7 @@ import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/Authentication.dart';
 import 'package:jmcomic3/configs/configs.dart';
 import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/fk_ext/fk_flags.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 import '../basic/web_dav_sync.dart';
@@ -63,9 +64,10 @@ class _InitScreenState extends State<InitScreen> {
       }
       if (!mounted) return;
       setState(() => _stage = 2);
-      await webDavSyncAuto(context);
+      // Sync in the background: a slow WebDAV server must not gate the UI.
+      unawaited(webDavSyncAuto(context));
       if (!mounted) return;
-      final destination = currentAuthentication()
+      final destination = (!fkGuestOnly && currentAuthentication())
           ? const AuthScreen()
           : loginStatus == LoginStatus.notSet
           ? firstLoginScreen

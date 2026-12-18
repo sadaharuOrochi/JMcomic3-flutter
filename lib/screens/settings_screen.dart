@@ -29,7 +29,8 @@ import '../configs/search_title_words.dart';
 import '../configs/theme.dart';
 import '../configs/two_page_direction.dart';
 import '../configs/using_right_click_pop.dart';
-import '../configs/versions.dart';
+
+// Update checks are disabled in this build.
 import '../configs/volume_key_control.dart';
 import '../configs/web_dav_password.dart';
 import '../configs/web_dav_sync_switch.dart';
@@ -339,7 +340,7 @@ class _SettingsState extends State<SettingsScreen> {
                         authenticationSetting(),
                         if (hasProAccess) ...[
                           const Divider(),
-                          autoUpdateCheckSetting(),
+                          // Update checks are disabled in this build.
                           ignoreUpgradePopSetting(),
                         ],
                         const Divider(),

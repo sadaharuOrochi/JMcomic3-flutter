@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/basic/reader_pages.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/comic_download_card.dart';
 import 'package:jmcomic3/screens/components/item_builder.dart';
@@ -37,6 +40,7 @@ class _DownloadAlbumScreenState
     _future = methods.downloadById(_album.id);
     _viewFuture = methods.findViewLog(_album.id);
     _syncAutoRefresh();
+    unawaited(FkImageCache.instance.mirrorDownloadedAlbums([widget.album]));
   }
 
   Future<void> _refreshAlbum() async {
@@ -59,6 +63,7 @@ class _DownloadAlbumScreenState
       setState(() {
         _album = album;
       });
+      unawaited(FkImageCache.instance.mirrorDownloadedAlbums([album]));
     } catch (_e) {
       // 下载状态刷新失败不打断详情页阅读入口
     } finally {

@@ -10,6 +10,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:zoomable_positioned_list/zoomable_positioned_list.dart'
     as zoomable;
 import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/reader_controller_type.dart';
@@ -219,6 +220,7 @@ class _ComicReaderScreenState extends State<ComicReaderScreen> {
           backgroundColor: Colors.black,
           body: _ComicReader(
             comicId: widget.comic.id,
+            comic: widget.comic,
             chapter: chapter,
             fallbackSeries: widget.series,
             startIndex: safeStartIndex,
@@ -382,6 +384,7 @@ class _ReaderControllerEventArgs extends EventArgs {
 
 class _ComicReader extends StatefulWidget {
   final int comicId;
+  final ComicBasic? comic;
   final ChapterResponse chapter;
   final List<Series> fallbackSeries;
   final FutureOr Function(int, bool) reload;
@@ -393,6 +396,7 @@ class _ComicReader extends StatefulWidget {
 
   const _ComicReader({
     required this.comicId,
+    this.comic,
     required this.chapter,
     this.fallbackSeries = const [],
     required this.reload,
@@ -474,6 +478,11 @@ abstract class _ComicReaderState extends State<_ComicReader>
   bool _modalInFlight = false;
   bool _repaintQueued = false;
   int _preloadRevision = 0;
+  int _allPreloadGeneration = 0;
+  int _allPreloadRemaining = 0;
+  int _allPreloadFailed = 0;
+  bool _allPreloadRunning = false;
+  final List<PageDescriptor> _allPreloadFailedPages = [];
   ReaderImageSession? _imageSession;
   final Map<int, PageImageProvider> _providers = {};
   late List<PageDescriptor> _pages;
@@ -512,7 +521,12 @@ abstract class _ComicReaderState extends State<_ComicReader>
     final chapterId = widget.chapter.id;
     _progressWriter = ReaderProgressWriter(
       comicId: comicId,
-      save: (page) async => methods.updateViewLog(comicId, chapterId, page),
+      save: (page) async => methods.updateViewLog(
+        comicId,
+        chapterId,
+        page,
+        comic: widget.comic,
+      ),
       onError: (error, stack) =>
           debugPrient('reader progress write failed: ${error.runtimeType}'),
     );
@@ -535,7 +549,82 @@ abstract class _ComicReaderState extends State<_ComicReader>
       if (!mounted) return;
       _progressWriter.schedule(_current);
       _preloadAround(_current);
+      unawaited(_preloadAllPages());
     });
+  }
+
+  /// Sequentially resolves every page in this chapter (offline files or online
+  /// cache A/back-end). Leaving the reader invalidates the generation and
+  /// stops the loop.
+  Future<void> _preloadAllPages() async {
+    final generation = ++_allPreloadGeneration;
+    final pages = _pages;
+    if (mounted) {
+      setState(() {
+        _allPreloadRunning = true;
+        _allPreloadRemaining = pages.length;
+        _allPreloadFailed = 0;
+        _allPreloadFailedPages.clear();
+      });
+    }
+    for (var index = 0; index < pages.length; index++) {
+      if (!mounted || generation != _allPreloadGeneration) return;
+      final page = pages[index];
+      try {
+        await resolvePageImagePath(
+          widget.comicId,
+          page.name,
+          localPath: page.localAvailable ? page.localPath : null,
+          localOnly: page.localPath != null,
+          readerSession: _imageSession,
+        );
+      } catch (_) {
+        if (generation != _allPreloadGeneration) return;
+        _allPreloadFailedPages.add(page);
+        if (mounted) setState(() => _allPreloadFailed++);
+      }
+      if (mounted && generation == _allPreloadGeneration) {
+        setState(() => _allPreloadRemaining = pages.length - index - 1);
+      }
+    }
+    if (mounted && generation == _allPreloadGeneration) {
+      setState(() => _allPreloadRunning = false);
+    }
+  }
+
+  Future<void> _retryFailedPages() async {
+    if (_allPreloadRunning || _allPreloadFailedPages.isEmpty) return;
+    final generation = ++_allPreloadGeneration;
+    final failed = List<PageDescriptor>.from(_allPreloadFailedPages);
+    _allPreloadFailedPages.clear();
+    setState(() {
+      _allPreloadRunning = true;
+      _allPreloadRemaining = failed.length;
+      _allPreloadFailed = 0;
+    });
+    for (var index = 0; index < failed.length; index++) {
+      if (!mounted || generation != _allPreloadGeneration) return;
+      final page = failed[index];
+      try {
+        await resolvePageImagePath(
+          widget.comicId,
+          page.name,
+          localPath: page.localAvailable ? page.localPath : null,
+          localOnly: page.localPath != null,
+          readerSession: _imageSession,
+        );
+      } catch (_) {
+        if (generation != _allPreloadGeneration) return;
+        _allPreloadFailedPages.add(page);
+        if (mounted) setState(() => _allPreloadFailed++);
+      }
+      if (mounted && generation == _allPreloadGeneration) {
+        setState(() => _allPreloadRemaining = failed.length - index - 1);
+      }
+    }
+    if (mounted && generation == _allPreloadGeneration) {
+      setState(() => _allPreloadRunning = false);
+    }
   }
 
   PageDescriptor _pageAt(int index) => _pages[index];
@@ -677,6 +766,7 @@ abstract class _ComicReaderState extends State<_ComicReader>
   @override
   void dispose() {
     _preloadRevision++;
+    _allPreloadGeneration++;
     _position.cancel();
     _progressWriter.schedule(_current);
     unawaited(_progressWriter.close());
@@ -786,6 +876,38 @@ abstract class _ComicReaderState extends State<_ComicReader>
               child: _buildViewer(),
             ),
           ),
+          if (_allPreloadRunning || _allPreloadFailed > 0)
+            Positioned(
+              top: 0,
+              right: 12,
+              child: SafeArea(
+                child: Material(
+                  color: const Color(0xAA000000),
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: !_allPreloadRunning && _allPreloadFailed > 0
+                        ? _retryFailedPages
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        _allPreloadRunning
+                            ? '预加载 ${_allPreloadRemaining}'
+                            : '失败 ${_allPreloadFailed} · 重试',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           if (_fullScreen)
             Positioned(
               left: 0,

@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/fk_ext/fk_ext.dart';
-import 'package:jmcomic3/screens/components/comic_sort.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/comic_pager.dart';
@@ -11,11 +11,11 @@ import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 
 import '../configs/categories_sort.dart';
 import '../configs/login.dart';
-import 'components/actions.dart';
 import 'components/browser_bottom_sheet.dart';
 import 'components/comic_floating_search_bar.dart';
 import 'components/content_error.dart';
 import 'components/content_loading.dart';
+import 'components/feedback.dart';
 import 'week_screen.dart';
 
 class BrowserScreenWrapper extends StatefulWidget {
@@ -87,7 +87,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   late Future<CategoriesResponse> _future;
   late Key _key;
   String _slug = "";
-  SortBy _sortBy = sortByDefault;
+  String? _myTag;
   final ComicPagerController _pagerController = ComicPagerController();
 
   Future<CategoriesResponse> _categories() async {
@@ -101,18 +101,55 @@ class _BrowserScreenState extends State<BrowserScreen>
   void initState() {
     _future = _categories();
     _key = UniqueKey();
+    // Default to the first MY_TAG when the user configured any, otherwise the
+    // first real category is selected once categories load.
+    final tags = FkMyTags.instance.all;
+    _myTag = tags.isEmpty ? null : tags.first;
     super.initState();
     categoriesSortEvent.subscribe(_resort);
+    FkMyTags.instance.revision.addListener(_onMyTagsChanged);
+    FkListCache.instance.updateNotice.addListener(_onListUpdateNotice);
   }
 
   @override
   void dispose() {
     _pagerController.dispose();
     categoriesSortEvent.unsubscribe(_resort);
+    FkMyTags.instance.revision.removeListener(_onMyTagsChanged);
+    FkListCache.instance.updateNotice.removeListener(_onListUpdateNotice);
     super.dispose();
   }
 
-  FkListIdentity get _identity => FkListIdentity.browse(_slug, _sortBy.value);
+  void _onListUpdateNotice() {
+    final notice = FkListCache.instance.updateNotice.value;
+    if (!mounted || notice == null || notice.identityKey != _identity.key) {
+      return;
+    }
+    defaultToast(
+      context,
+      notice.syncing
+          ? context.l10n.tr('列表有更新，正在补齐缓存…', en: 'List updated; filling cache…')
+          : context.l10n.tr('列表更新已补齐到原缓存', en: 'List update synced with cache'),
+    );
+  }
+
+  void _onMyTagsChanged() {
+    if (!mounted) {
+      return;
+    }
+    final tags = FkMyTags.instance.all;
+    setState(() {
+      if (_myTag != null && tags.contains(_myTag)) {
+        return;
+      }
+      _myTag = tags.isEmpty ? null : tags.first;
+    });
+  }
+
+  /// The fork always sorts by publish time ("newest"); there is no sort UI.
+  FkListIdentity get _identity => _myTag != null
+      ? FkListIdentity.search(_myTag!, sortByNew.value)
+      : FkListIdentity.browse(_slug, sortByNew.value);
 
   _resort(_) {
     setState(() {
@@ -180,7 +217,8 @@ class _BrowserScreenState extends State<BrowserScreen>
                           AsyncSnapshot<CategoriesResponse> snapshot,
                         ) {
                           final categories = snapshot.requireData.categories;
-                          if (categories.isEmpty) {
+                          if (categories.isEmpty &&
+                              FkMyTags.instance.all.isEmpty) {
                             _slug = "";
                             return Center(
                               child: Text(
@@ -191,27 +229,24 @@ class _BrowserScreenState extends State<BrowserScreen>
                               ),
                             );
                           }
-                          final slugExists = categories.any(
-                            (element) => element.slug == _slug,
-                          );
-                          if (_slug.isEmpty || !slugExists) {
-                            _slug = categories.first.slug;
+                          if (categories.isNotEmpty) {
+                            final slugExists = categories.any(
+                              (element) => element.slug == _slug,
+                            );
+                            if (_slug.isEmpty || !slugExists) {
+                              _slug = categories.first.slug;
+                            }
                           }
                           return Column(
                             children: [
                               _buildCategoryFilters(context, categories),
                               Expanded(
                                 child: ComicPager(
-                                  key: Key("$_slug:$_sortBy"),
+                                  key: Key("$_slug|${_myTag ?? ''}"),
                                   controller: _pagerController,
-                                  onPage: (int page) => FkListCache.instance
-                                      .page(
-                                        FkListIdentity.browse(
-                                          _slug,
-                                          _sortBy.value,
-                                        ),
-                                        page,
-                                      ),
+                                  identity: _identity,
+                                  onPage: (int page) =>
+                                      FkListCache.instance.page(_identity, page),
                                 ),
                               ),
                             ],
@@ -228,9 +263,20 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   Future<void> _openSearch() async {
-    searchHistories = await methods.lastSearchHistories(20);
-    if (!mounted) return;
+    // Local history is shown immediately; the backend copy merges later.
+    searchHistories = FkSearchHistory.instance.all;
     widget.searchBarController.display(modifyInput: '');
+    unawaited(_refreshSearchHistories());
+  }
+
+  Future<void> _refreshSearchHistories() async {
+    try {
+      await FkSearchHistory.instance.mergeRemote();
+    } catch (e) {
+      debugPrient('load search histories failed: $e');
+    }
+    if (!mounted) return;
+    searchHistories = FkSearchHistory.instance.all;
   }
 
   Widget _buildSearchEntry(BuildContext context) {
@@ -283,8 +329,35 @@ class _BrowserScreenState extends State<BrowserScreen>
     List<Categories> categories,
   ) {
     final scheme = Theme.of(context).colorScheme;
+    final myTags = FkMyTags.instance.all;
+    final labels = <String>[
+      for (final tag in myTags) tag,
+      for (final category in categories) category.name,
+    ];
+    final selectedIndex = _myTag != null
+        ? myTags.indexOf(_myTag!)
+        : myTags.length +
+              categories.indexWhere((category) => category.slug == _slug);
+    void select(int index) {
+      if (index < 0) {
+        return;
+      }
+      if (index < myTags.length) {
+        setState(() => _myTag = myTags[index]);
+        return;
+      }
+      final categoryIndex = index - myTags.length;
+      if (categoryIndex < 0 || categoryIndex >= categories.length) {
+        return;
+      }
+      setState(() {
+        _myTag = null;
+        _slug = categories[categoryIndex].slug;
+      });
+    }
+
     if (MediaQuery.sizeOf(context).width < 840) {
-      // Compact phone bar: sleek horizontal tabs + sort switch on a single row.
+      // Compact phone bar: horizontal tabs, MY_TAG entries first.
       return Container(
         height: 48,
         decoration: BoxDecoration(
@@ -300,36 +373,17 @@ class _BrowserScreenState extends State<BrowserScreen>
           children: [
             Expanded(
               child: _CompactCategoryTabs(
-                categories: categories,
-                selectedSlug: _slug,
-                onTab: (index) =>
-                    setState(() => _slug = categories[index].slug),
+                labels: labels,
+                selectedIndex: selectedIndex < 0 ? 0 : selectedIndex,
+                onTab: select,
               ),
             ),
-            if (MediaQuery.textScalerOf(context).scale(14) > 20)
-              IconButton(
-                tooltip:
-                    '${context.l10n.chooseSort}: ${sortByName(context, _sortBy)}',
-                onPressed: () async {
-                  final value = await chooseSortBy(context);
-                  if (!mounted || value == null) return;
-                  setState(() => _sortBy = value);
-                },
-                icon: const Icon(Icons.sort),
-              )
-            else
-              Padding(
-                padding: const EdgeInsetsDirectional.only(end: 6),
-                child: buildOrderSwitch(context, _sortBy, (value) {
-                  if (mounted) setState(() => _sortBy = value);
-                }),
-              ),
             _buildDebugButton(context, dense: true),
           ],
         ),
       );
     }
-    // Expanded desktop bar: airy tonal category chips + sort button.
+    // Expanded desktop bar: MY_TAG chips first, then the real categories.
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
@@ -340,16 +394,34 @@ class _BrowserScreenState extends State<BrowserScreen>
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: [
+                  for (final tag in myTags)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 8),
+                      child: ChoiceChip(
+                        avatar: const Icon(Icons.sell_outlined, size: 16),
+                        label: Text(tag),
+                        selected: _myTag == tag,
+                        showCheckmark: false,
+                        onSelected: (selected) {
+                          if (selected) {
+                            setState(() => _myTag = tag);
+                          }
+                        },
+                      ),
+                    ),
                   for (final category in categories)
                     Padding(
                       padding: const EdgeInsetsDirectional.only(end: 8),
                       child: ChoiceChip(
                         label: Text(category.name),
-                        selected: category.slug == _slug,
+                        selected: _myTag == null && category.slug == _slug,
                         showCheckmark: false,
                         onSelected: (selected) {
                           if (selected) {
-                            setState(() => _slug = category.slug);
+                            setState(() {
+                              _myTag = null;
+                              _slug = category.slug;
+                            });
                           }
                         },
                       ),
@@ -360,21 +432,7 @@ class _BrowserScreenState extends State<BrowserScreen>
           ),
           Padding(
             padding: const EdgeInsetsDirectional.only(start: 6, end: 16),
-            child: Row(
-              children: [
-                _buildDebugButton(context),
-                IconButton.filledTonal(
-                  tooltip:
-                      '${context.l10n.chooseSort}: ${sortByName(context, _sortBy)}',
-                  onPressed: () async {
-                    final value = await chooseSortBy(context);
-                    if (!mounted || value == null) return;
-                    setState(() => _sortBy = value);
-                  },
-                  icon: const Icon(Icons.sort_rounded, size: 20),
-                ),
-              ],
-            ),
+            child: _buildDebugButton(context),
           ),
         ],
       ),
@@ -382,28 +440,28 @@ class _BrowserScreenState extends State<BrowserScreen>
   }
 
   Widget _buildDebugButton(BuildContext context, {bool dense = false}) {
-    return IconButton(
-      tooltip: '列表缓存状态',
-      visualDensity: dense ? VisualDensity.compact : null,
-      iconSize: dense ? 20 : 24,
+    return FkListDebugButton(
+      identity: _identity,
+      currentPage: () => _pagerController.currentPage,
+      pager: _pagerController,
+      dense: dense,
       onPressed: () => showFkListCacheDebug(
         context,
         _identity,
         onPickPage: _pagerController.jumpToPage,
       ),
-      icon: const Icon(Icons.bug_report_outlined),
     );
   }
 }
 
 class _CompactCategoryTabs extends StatefulWidget {
-  final List<Categories> categories;
-  final String selectedSlug;
+  final List<String> labels;
+  final int selectedIndex;
   final ValueChanged<int> onTab;
 
   const _CompactCategoryTabs({
-    required this.categories,
-    required this.selectedSlug,
+    required this.labels,
+    required this.selectedIndex,
     required this.onTab,
   });
 
@@ -415,16 +473,12 @@ class _CompactCategoryTabsState extends State<_CompactCategoryTabs>
     with TickerProviderStateMixin {
   late TabController _controller;
 
-  int get _selectedIndex {
-    final index = widget.categories.indexWhere(
-      (category) => category.slug == widget.selectedSlug,
-    );
-    return index < 0 ? 0 : index;
-  }
-
   TabController _createController() => TabController(
-    length: widget.categories.length,
-    initialIndex: _selectedIndex,
+    length: widget.labels.isEmpty ? 1 : widget.labels.length,
+    initialIndex: widget.selectedIndex.clamp(
+      0,
+      widget.labels.isEmpty ? 0 : widget.labels.length - 1,
+    ),
     vsync: this,
   );
 
@@ -437,11 +491,14 @@ class _CompactCategoryTabsState extends State<_CompactCategoryTabs>
   @override
   void didUpdateWidget(covariant _CompactCategoryTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.categories.length != widget.categories.length) {
+    if (oldWidget.labels.length != widget.labels.length) {
       _controller.dispose();
       _controller = _createController();
-    } else if (_controller.index != _selectedIndex) {
-      _controller.index = _selectedIndex;
+    } else if (_controller.index != widget.selectedIndex) {
+      _controller.index = widget.selectedIndex.clamp(
+        0,
+        widget.labels.isEmpty ? 0 : widget.labels.length - 1,
+      );
     }
   }
 
@@ -469,9 +526,7 @@ class _CompactCategoryTabsState extends State<_CompactCategoryTabs>
         fillColor: scheme.primary.withValues(alpha: dark ? .16 : .10),
         accentColor: scheme.primary,
       ),
-      tabs: widget.categories
-          .map((category) => Tab(height: 40, text: category.name))
-          .toList(),
+      tabs: widget.labels.map((label) => Tab(height: 40, text: label)).toList(),
     );
   }
 }

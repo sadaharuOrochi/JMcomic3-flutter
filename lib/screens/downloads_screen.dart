@@ -1,17 +1,22 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
+import 'package:jmcomic3/fk_ext/local/fk_download_cache.dart';
+import 'package:jmcomic3/fk_ext/local/fk_download_order.dart';
 import 'package:jmcomic3/configs/download_thread_count.dart';
 import 'package:jmcomic3/configs/download_and_export_to.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/content_loading.dart';
 import 'package:jmcomic3/screens/download_import_screen.dart';
 
+import 'comic_info_screen.dart';
 import 'components/comic_download_card.dart';
 import 'components/download_polling.dart';
 import 'components/right_click_pop.dart';
-import 'download_album_screen.dart';
 import 'download_export_selection_screen.dart';
 
 enum _DownloadsAction { export, concurrency, refresh }
@@ -64,7 +69,24 @@ class _DownloadsScreenState extends DownloadPollingState<DownloadsScreen> {
       });
     }
     try {
-      final downloads = await methods.allDownloads();
+      // Show the local snapshot immediately; the backend refresh continues in
+      // the background and only replaces it when it answers.
+      if (_downloads.isEmpty) {
+        final cached = await FkDownloadCache.instance.read();
+        if (cached.isNotEmpty && mounted && !_refreshAfterPending) {
+          final sorted = await FkDownloadOrder.instance.sort(cached);
+          if (mounted && !_refreshAfterPending) {
+            setState(() {
+              _downloads = sorted;
+              _loading = false;
+              _loadError = null;
+            });
+          }
+        }
+      }
+      final downloads = await FkDownloadOrder.instance.sort(
+        await methods.allDownloads(),
+      );
       if (!mounted || _refreshAfterPending) {
         return;
       }
@@ -73,9 +95,18 @@ class _DownloadsScreenState extends DownloadPollingState<DownloadsScreen> {
         _loadError = null;
         _loading = false;
       });
+      unawaited(FkDownloadCache.instance.write(downloads));
+      // Mirror completed downloads into the public image cache in the
+      // background; it never blocks this list.
+      unawaited(FkImageCache.instance.mirrorDownloadedAlbums(downloads));
     } catch (error) {
       if (mounted && !_refreshAfterPending) {
-        setState(() => _loadError = '$error');
+        setState(() {
+          if (_downloads.isEmpty) {
+            _loadError = '$error';
+          }
+          _loading = false;
+        });
       }
     } finally {
       _loadingDownloads = false;
@@ -332,7 +363,16 @@ class _DownloadsScreenState extends DownloadPollingState<DownloadsScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (BuildContext context) {
-          return DownloadAlbumScreen(download);
+          return ComicInfoScreen(
+            download.id,
+            ComicBasic(
+              id: download.id,
+              author: download.author,
+              description: download.description,
+              name: download.name,
+              image: '',
+            ),
+          );
         },
       ),
     );

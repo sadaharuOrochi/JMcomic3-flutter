@@ -57,7 +57,20 @@ android {
     // Keep the Android NDK aligned with the Rust cargo-ndk toolchain that is
     // pinned by the local build environment (D:\\Cat\\jm3). Following
     // Flutter's moving default here can select an uninstalled/malformed NDK.
-    ndkVersion "25.2.9519653"
+    // A prebuilt jniLibs-only checkout (no Rust toolchain installed) can still
+    // package the APK without the NDK, so only pin it when it is present.
+    def pinnedNdkRoot = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+    if (pinnedNdkRoot == null) {
+        def sdkProps = new Properties()
+        def sdkPropsFile = rootProject.file('local.properties')
+        if (sdkPropsFile.exists()) {
+            sdkPropsFile.withInputStream { sdkProps.load(it) }
+        }
+        pinnedNdkRoot = sdkProps.getProperty('sdk.dir')
+    }
+    if (pinnedNdkRoot != null && new File(pinnedNdkRoot, 'ndk/25.2.9519653').exists()) {
+        ndkVersion "25.2.9519653"
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -82,7 +95,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "com.jmcomic3.yee"
+        applicationId "com.fk.jmcomic3"
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
         minSdkVersion flutter.minSdkVersion // flutter.minSdkVersion

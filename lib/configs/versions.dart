@@ -4,30 +4,24 @@ import 'package:event/event.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:jmcomic3/screens/components/dialogs.dart';
-import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/basic/trusted_updates.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
-import 'package:jmcomic3/screens/components/update_dialog.dart';
 
 import 'int_property.dart';
-import 'ignore_upgrade_pop.dart';
 
 const releasePageUrl = officialReleasePage;
 const _propertyName = 'checkVersionPeriod';
 const _releaseCacheKey = 'verifiedGithubReleaseCacheV1';
 String _version = 'dirty';
 TrustedRelease? _release;
-Future<void>? _checking;
 int _period = -1;
-bool _display = true;
 String? updateCheckError;
 final versionEvent = Event<EventArgs>();
 
 Future<void> initVersion() async {
   _release = null;
   updateCheckError = null;
-  _display = true;
   try {
     _version = (await rootBundle.loadString('lib/assets/version.txt')).trim();
   } catch (_) {
@@ -78,60 +72,15 @@ String latestDownloadUrl() => releasePageUrl;
 bool dirtyVersion() => AppVersion.parse(_version) == null;
 
 Future<void> autoCheckNewVersion() async {
-  if (_period == 0) await silentCheckNewVersion();
+  // Update checks are disabled in this build.
 }
 
 Future<void> silentCheckNewVersion() async {
-  try {
-    await _versionCheck();
-  } catch (_) {
-    // Background/offline checks retain only previously verified release data.
-    // About shows the failure and manual checks also display a toast.
-  }
+  // Update checks are disabled in this build.
 }
 
 Future<void> manualCheckNewVersion(BuildContext context) async {
-  defaultToast(context, context.l10n.tr('检查更新中', en: 'Checking for updates'));
-  try {
-    await _versionCheck();
-    if (context.mounted) {
-      defaultToast(
-        context,
-        context.l10n.tr('检查更新成功', en: 'Update check complete'),
-      );
-    }
-  } catch (_) {
-    if (context.mounted) {
-      defaultToast(
-        context,
-        context.l10n.tr('检查更新失败，请重试', en: 'Update check failed. Please retry.'),
-      );
-    }
-  }
-}
-
-Future<void> _versionCheck() => _checking ??= _loadRelease().whenComplete(() {
-  _checking = null;
-});
-
-Future<void> _loadRelease() async {
-  if (dirtyVersion()) return;
-  final client = TrustedUpdateClient();
-  try {
-    final release = await client.latest();
-    await methods.saveProperty(
-      _releaseCacheKey,
-      jsonEncode({'repository': updateRepository, 'release': release.json}),
-    );
-    _release = release;
-    updateCheckError = null;
-  } catch (_) {
-    updateCheckError = 'update_check_failed';
-    rethrow;
-  } finally {
-    client.close();
-    versionEvent.broadcast();
-  }
+  // Update checks are disabled in this build.
 }
 
 String _periodText(BuildContext context) {
@@ -182,16 +131,6 @@ String formatDateTimeToDateTime(DateTime date) =>
     '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
 void versionPop(BuildContext context) {
-  final release = _release;
-  if (release == null ||
-      latestVersion == null ||
-      !_display ||
-      currentIgnoreUpgradePop()) {
-    return;
-  }
-  _display = false;
-  showDialog<void>(
-    context: context,
-    builder: (context) => UpdateReleaseDialog(release: release),
-  );
+  // Update prompts are disabled in this build.
+  return;
 }

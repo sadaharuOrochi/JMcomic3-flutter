@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:filesystem_picker/filesystem_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
+import 'package:jmcomic3/fk_ext/local/fk_download_order.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 import 'package:jmcomic3/screens/components/file_actions.dart';
@@ -295,6 +298,17 @@ class _DownloadImportScreenState extends State<DownloadImportScreen> {
     );
   }
 
+  Future<void> _mirrorImportedDownloads() async {
+    try {
+      final downloads = await FkDownloadOrder.instance.sort(
+        await methods.allDownloads(),
+      );
+      await FkImageCache.instance.mirrorDownloadedAlbums(downloads);
+    } catch (_) {
+      // Import succeeded; mirroring is best-effort.
+    }
+  }
+
   void _status(
     String message, {
     bool failed = false,
@@ -376,6 +390,9 @@ class _DownloadImportScreenState extends State<DownloadImportScreen> {
         ),
         completed: true,
       );
+      // Imported images are copied into the unified detail cache
+      // (`data/detail/<chapter>/<sha>.jmc`) right away.
+      unawaited(_mirrorImportedDownloads());
     } catch (error) {
       _status(
         l10n.tr('导入失败：$error', en: 'Import failed: $error'),

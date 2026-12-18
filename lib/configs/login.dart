@@ -8,6 +8,8 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/bool_property.dart';
 import 'package:jmcomic3/configs/is_pro.dart';
+import 'package:jmcomic3/fk_ext/fk_flags.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 enum LoginStatus { notSet, logging, loginField, loginSuccess, guest }
@@ -114,6 +116,14 @@ Future initLogin(BuildContext context) async {
   await _waitForLogout();
   final generation = ++_sessionGeneration;
   _loginMessage = '';
+  if (fkGuestOnly) {
+    // Offline-first build: never wait for the sign-in backend at startup.
+    _guestMode = true;
+    _selfInfo = null;
+    favData = FkLocalFavorites.instance.folders;
+    _loginState = LoginStatus.guest;
+    return;
+  }
   try {
     final guestMode = await methods.loadProperty(_guestModePropertyName);
     if (generation != _sessionGeneration) return;
@@ -155,7 +165,7 @@ Future<void> _performFolderAction(
   Future<dynamic> Function() action,
   String success,
 ) async {
-  if (!hasJwtAccess || _logoutFuture != null) return;
+  if ((!fkGuestOnly && !hasJwtAccess) || _logoutFuture != null) return;
   final generation = _sessionGeneration;
   try {
     await action();
@@ -176,12 +186,6 @@ Widget createFavoriteFolderItemTile(BuildContext context) {
   return ListTile(
     title: Text(context.l10n.tr("创建收藏文件夹", en: "Create favorites folder")),
     onTap: () async {
-      if (!await ensureJwtAccess(
-        context,
-        feature: context.l10n.tr("创建收藏夹", en: "Create favorites folder"),
-      )) {
-        return;
-      }
       var name = await displayTextInputDialog(
         context,
         title: context.l10n.tr("创建收藏文件夹", en: "Create favorites folder"),
@@ -204,12 +208,6 @@ Widget deleteFavoriteFolderItemTile(BuildContext context) {
   return ListTile(
     title: Text(context.l10n.tr("删除收藏文件夹", en: "Delete favorites folder")),
     onTap: () async {
-      if (!await ensureJwtAccess(
-        context,
-        feature: context.l10n.tr("删除收藏夹", en: "Delete favorites folder"),
-      )) {
-        return;
-      }
       if (!context.mounted) return;
       if (!await fav(context) || !context.mounted) return;
       var j = favData.map((i) {
@@ -236,12 +234,6 @@ Widget renameFavoriteFolderItemTile(BuildContext context) {
   return ListTile(
     title: Text(context.l10n.tr("重命名收藏文件夹", en: "Rename favorites folder")),
     onTap: () async {
-      if (!await ensureJwtAccess(
-        context,
-        feature: context.l10n.tr("重命名收藏夹", en: "Rename favorites folder"),
-      )) {
-        return;
-      }
       if (!context.mounted) return;
       if (!await fav(context) || !context.mounted) return;
       var j = favData.map((i) {
@@ -274,6 +266,10 @@ Widget renameFavoriteFolderItemTile(BuildContext context) {
 }
 
 Future<bool> fav(BuildContext buildContext) async {
+  if (fkGuestOnly) {
+    favData = FkLocalFavorites.instance.folders;
+    return true;
+  }
   if (!hasJwtAccess || _logoutFuture != null) return false;
   final generation = _sessionGeneration;
   try {

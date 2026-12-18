@@ -26,6 +26,9 @@ class FkSlot {
   int? redirectAid;
   DateTime updatedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// When this slot first became visible in the current installation.
+  DateTime createdAt = DateTime.now();
+
   bool loaded = false;
   bool loading = false;
   bool dirty = false;
@@ -141,7 +144,10 @@ class FkListStore {
             ..pageSize = pageSize > 0 ? pageSize : browseComicPageSize
             ..redirectAid = redirectAid > 0 ? redirectAid : null
             ..controlPage = controlPage > 0 ? controlPage : null
-            ..updatedAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']));
+            ..updatedAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']))
+            ..createdAt = DateTime.fromMillisecondsSinceEpoch(
+              _int(item['u']),
+            );
         }
         _expireOldSlots();
       }
@@ -175,6 +181,11 @@ class FkListStore {
   }
 
   FkSlot? peek(FkListIdentity identity) => _slots[identity.key];
+
+  FkSlot? peekByIdentityKey(String key) => _slots[key];
+
+  /// All live list slots, used by the data-cache management screen.
+  List<FkSlot> get slots => List.unmodifiable(_slots.values);
 
   /// Page numbers the cache can serve completely right now, ascending.
   ///

@@ -3,6 +3,7 @@ import 'package:jmcomic3/configs/app_locale.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/mouse_and_touch_scroll_behavior.dart';
 import 'package:jmcomic3/screens/components/legacy_material_boundary.dart';
+import 'package:jmcomic3/screens/components/app_lock_gate.dart';
 import 'package:jmcomic3/screens/init_screen.dart';
 
 import 'basic/desktop.dart';
@@ -45,7 +46,10 @@ class _JennyState extends State<Jenny> {
   Widget build(BuildContext context) {
     return MaterialApp(
       scrollBehavior: mouseAndTouchScrollBehavior,
-      builder: legacyMaterialBoundary,
+      builder: (context, child) => legacyMaterialBoundary(
+        context,
+        AppLockGate(child: child ?? const SizedBox.shrink()),
+      ),
       debugShowCheckedModeBanner: false,
       theme: lightTheme,
       darkTheme: darkTheme,

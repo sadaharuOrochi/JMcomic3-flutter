@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 
 import 'image_decode_targets.dart';
 import 'image_files.dart';
@@ -109,7 +110,22 @@ class PageImageProvider extends ImageProvider<PageImageProvider> {
     ImageDecoderCallback decode,
   ) async {
     assert(key == this);
-    final bytes = await File(await _pathForKey(key)).readAsBytes();
+    final path = await _pathForKey(key);
+    final bytes = await File(path).readAsBytes();
+    if (!FkImageCache.instance.isCachePath(path)) {
+      // Warm the public cache with the exact bytes we just decoded. This covers
+      // both online pages and pages read from a downloaded file, so the next
+      // launch can resolve them without the backend or the download folder.
+      // Fire-and-forget: decoding must not wait for the copy, and an existing
+      // entry is not rewritten on every read.
+      final cacheKey = FkImageCache.pageKey(key.id, key.imageName);
+      unawaited(() async {
+        final existing = await FkImageCache.instance.lookup(cacheKey);
+        if (existing == null) {
+          await FkImageCache.instance.storeBytes(cacheKey, bytes);
+        }
+      }());
+    }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     final width = key.cacheWidth;
     final height = key.cacheHeight;

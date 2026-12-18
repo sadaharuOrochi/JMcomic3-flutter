@@ -1,14 +1,54 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
+import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/fk_preload_settings.dart';
 
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_policy.dart';
 import 'fk_list_store.dart';
+
+class FkListUpdateNotice {
+  const FkListUpdateNotice({required this.identityKey, required this.syncing});
+
+  final String identityKey;
+  final bool syncing;
+}
+
+enum FkUpdateCheckPhase {
+  idle,
+  requesting,
+  updating,
+  noUpdate,
+  synced,
+  failed,
+}
+
+class FkUpdateCheckState {
+  FkUpdateCheckPhase phase = FkUpdateCheckPhase.idle;
+  DateTime? startedAt;
+  DateTime? finishedAt;
+  int pagesFetched = 0;
+  bool updated = false;
+  String error = '';
+
+  bool get running =>
+      phase == FkUpdateCheckPhase.requesting ||
+      phase == FkUpdateCheckPhase.updating;
+
+  Duration get elapsed {
+    final start = startedAt;
+    if (start == null) {
+      return Duration.zero;
+    }
+    return (finishedAt ?? DateTime.now()).difference(start);
+  }
+}
 
 /// Single entry point for the list cache.
 ///
@@ -37,6 +77,40 @@ class FkListCache {
   int _token = 0;
   bool _disposed = false;
 
+  /// Background list-cover prefetch (bounded, configurable concurrency).
+  final Queue<int> _coverQueue = Queue<int>();
+  final Set<int> _coverQueued = <int>{};
+  final Set<int> _coverPrefetched = <int>{};
+  final Set<int> _coverFailed = <int>{};
+  final Set<int> _coverTracked = <int>{};
+  final Map<int, int> _coverPageOfComic = <int, int>{};
+  final Map<int, int> _coverAttempts = <int, int>{};
+  int _coverWorkers = 0;
+  int _coverCurrentPage = 0;
+
+  final ValueNotifier<FkListUpdateNotice?> updateNotice =
+      ValueNotifier<FkListUpdateNotice?>(null);
+  final Set<String> _updateChecked = <String>{};
+  final Map<String, FkUpdateCheckState> _updateStates =
+      <String, FkUpdateCheckState>{};
+
+  FkUpdateCheckState updateStateOf(FkListIdentity identity) =>
+      _updateStates.putIfAbsent(
+        identity.key,
+        () => FkUpdateCheckState(),
+      );
+
+  /// Progress of the background list-cover prefetch, for the debug dialog.
+  ({int total, int success, int failed, int active, int pending, int page})
+  get coverPrefetchStats => (
+    total: _coverTracked.length,
+    success: _coverPrefetched.length,
+    failed: _coverFailed.length,
+    active: _coverWorkers,
+    pending: _coverQueue.length,
+    page: _coverCurrentPage,
+  );
+
   Future<void> init() async {
     await store.init();
   }
@@ -53,18 +127,24 @@ class FkListCache {
 
     final capacity = slot.pageSize > 0 ? slot.pageSize : browseComicPageSize;
     final from = (page - 1) * capacity;
+    if (page == 1 && _updateChecked.add(identity.key)) {
+      unawaited(_checkListUpdates(identity, slot));
+    }
     var entries = store.readRange(slot, from, capacity);
     if (entries.length >= slot.expectedCount(page)) {
       slot.hits++;
-      // Opening page 1 is the "refresh" trigger: the engine re-fetches it and
-      // walks on from there, so newly published comics still appear.
-      if (page == 1) {
-        ensurePreload(identity);
-      }
     } else {
       slot.misses++;
-      ensurePreload(identity);
-      entries = await _waitForPage(slot, page, from, capacity);
+      ensurePreload(identity, fromPage: page);
+      try {
+        entries = await _waitForPage(slot, page, from, capacity);
+      } on StateError {
+        // A previous run may have ended just before reaching this page (for
+        // example while scrolling past its 20-page window). Start a run at the
+        // requested page and wait once more.
+        ensurePreload(identity, fromPage: page);
+        entries = await _waitForPage(slot, page, from, capacity);
+      }
     }
     return InnerComicPage(
       total: slot.total,
@@ -86,6 +166,10 @@ class FkListCache {
     return store.cachedPages(slot);
   }
 
+  /// Live preload state for [identity], or null when the list is unknown yet.
+  FkPreloadState? preloadState(FkListIdentity identity) =>
+      store.peek(identity)?.preload;
+
   /// Page last picked from the debug control tab, if any.
   int? controlPage(FkListIdentity identity) => store.peek(identity)?.controlPage;
 
@@ -97,7 +181,8 @@ class FkListCache {
   /// Starts the background fill if it is not already running for [identity].
   void ensurePreload(
     FkListIdentity identity, {
-    int pages = fkPreloadPageCount,
+    int? pages,
+    int? fromPage,
   }) {
     if (_disposed) {
       return;
@@ -108,7 +193,118 @@ class FkListCache {
     }
     final token = ++_token;
     _active[key] = token;
-    unawaited(_run(identity, token, pages));
+    unawaited(
+      _run(
+        identity,
+        token,
+        pages ?? currentFkPreloadPages(),
+        fromPage: fromPage,
+      ),
+    );
+  }
+
+  /// Continues from the first page after the contiguous cached prefix.
+  void continuePreload(FkListIdentity identity) {    final slot = store.peek(identity);
+    var startPage = 1;
+    if (slot != null) {
+      while (startPage <= 1000 && store.coversFullPage(slot, startPage)) {
+        startPage++;
+      }
+    }
+    ensurePreload(identity, fromPage: startPage);
+  }
+
+  Future<ComicsResponse> _fetchFreshList(
+    FkListIdentity identity,
+    int page,
+  ) {
+    final sortBy = _sortOf(identity);
+    return identity.isSearch
+        ? methods.comicSearchFresh(identity.query, sortBy, page)
+        : methods.comicsFresh(identity.slug, sortBy, page);
+  }
+
+  /// Once per launch and per list: compare the first page with the network and
+  /// preload forward until the fresh data overlaps the old cached head.
+  Future<void> _checkListUpdates(
+    FkListIdentity identity,
+    FkSlot slot,
+  ) async {
+    final state = updateStateOf(identity)
+      ..phase = FkUpdateCheckPhase.requesting
+      ..startedAt = DateTime.now()
+      ..finishedAt = null
+      ..pagesFetched = 0
+      ..updated = false
+      ..error = '';
+    try {
+      final capacity = slot.pageSize > 0 ? slot.pageSize : browseComicPageSize;
+      final old = store.readRange(slot, 0, capacity);
+      if (old.isEmpty) {
+        state
+          ..phase = FkUpdateCheckPhase.noUpdate
+          ..finishedAt = DateTime.now();
+        return;
+      }
+      final oldIds = [for (final entry in old) entry.id];
+      final oldFirstId = oldIds.first;
+      final fresh = await _fetchFreshList(identity, 1);
+      final freshIds = [for (final comic in fresh.content) comic.id];
+      if (oldIds.length == freshIds.length &&
+          oldIds.every(freshIds.contains)) {
+        state
+          ..phase = FkUpdateCheckPhase.noUpdate
+          ..finishedAt = DateTime.now();
+        return;
+      }
+      state
+        ..phase = FkUpdateCheckPhase.updating
+        ..updated = true;
+      updateNotice.value = FkListUpdateNotice(
+        identityKey: identity.key,
+        syncing: true,
+      );
+      var overlap = false;
+      const maxPages = 20;
+      for (var page = 1; page <= maxPages; page++) {
+        if (_disposed) {
+          return;
+        }
+        final response = page == 1
+            ? fresh
+            : await _fetchFreshList(identity, page);
+        store.ingest(slot, page, response);
+        state.pagesFetched = page;
+        if (response.content.any((comic) => comic.id == oldFirstId)) {
+          overlap = true;
+          break;
+        }
+        if (response.content.isEmpty) {
+          break;
+        }
+        if (slot.total > 0 && page * slot.pageSize >= slot.total) {
+          break;
+        }
+      }
+      state.finishedAt = DateTime.now();
+      if (overlap) {
+        state.phase = FkUpdateCheckPhase.synced;
+        updateNotice.value = FkListUpdateNotice(
+          identityKey: identity.key,
+          syncing: false,
+        );
+      } else {
+        state
+          ..phase = FkUpdateCheckPhase.failed
+          ..error = '未找到与旧缓存重叠的页';
+      }
+    } catch (e) {
+      state
+        ..phase = FkUpdateCheckPhase.failed
+        ..error = '$e'
+        ..finishedAt = DateTime.now();
+      debugPrient('list update check failed: $e');
+    }
   }
 
   /// Stops the run for [identity] and forgets its cached data.
@@ -133,6 +329,18 @@ class FkListCache {
     }
     _progress.clear();
     store.clearAll();
+    _coverQueue.clear();
+    _coverQueued.clear();
+    _coverPrefetched.clear();
+    _coverFailed.clear();
+    _coverTracked.clear();
+    _coverPageOfComic.clear();
+    _coverAttempts.clear();
+    _coverWorkers = 0;
+    _coverCurrentPage = 0;
+    _updateChecked.clear();
+    _updateStates.clear();
+    updateNotice.value = null;
     debugPrient('FkListCache cleared');
   }
 
@@ -150,6 +358,98 @@ class FkListCache {
   }
 
   bool _isActive(String key, int token) => !_disposed && _active[key] == token;
+
+  /// Queues the page's 3x4 covers for background caching.
+  void _enqueueCovers(List<ComicSimple> comics, int page) {
+    if (_disposed || comics.isEmpty) {
+      return;
+    }
+    var changed = false;
+    for (final comic in comics) {
+      if (comic.id <= 0 ||
+          _coverPrefetched.contains(comic.id) ||
+          _coverFailed.contains(comic.id) ||
+          !_coverQueued.add(comic.id)) {
+        continue;
+      }
+      // Keep the backlog bounded; the next page run can enqueue again.
+      if (_coverQueue.length > 600) {
+        _coverQueued.remove(comic.id);
+        continue;
+      }
+      _coverTracked.add(comic.id);
+      _coverPageOfComic[comic.id] = page;
+      _coverQueue.add(comic.id);
+      changed = true;
+    }
+    if (changed) {
+      store.revision.value++;
+    }
+    _pumpCovers();
+  }
+
+  void _pumpCovers() {
+    if (_disposed) {
+      return;
+    }
+    final limit = currentFkPreloadImageConcurrency();
+    final retries = currentFkPreloadImageRetries();
+    while (_coverWorkers < limit && _coverQueue.isNotEmpty) {
+      final comicId = _coverQueue.removeFirst();
+      _coverWorkers++;
+      final attempt = (_coverAttempts[comicId] ?? 0) + 1;
+      _coverAttempts[comicId] = attempt;
+      _coverCurrentPage = _coverPageOfComic[comicId] ?? _coverCurrentPage;
+      store.revision.value++;
+      var ok = false;
+      unawaited(
+        cachedJm3x4CoverPath(comicId)
+            .then<void>((_) {
+              ok = true;
+              _coverPrefetched.add(comicId);
+            })
+            .catchError((Object error, StackTrace stackTrace) {
+              debugPrient('cover prefetch $comicId failed: $error');
+            })
+            .whenComplete(() {
+              _coverWorkers--;
+              _coverQueued.remove(comicId);
+              if (!ok) {
+                if (attempt <= retries) {
+                  // Retry at the head of the queue so failures clear first.
+                  if (_coverQueued.add(comicId)) {
+                    _coverQueue.addFirst(comicId);
+                  }
+                } else {
+                  _coverFailed.add(comicId);
+                }
+              }
+              store.revision.value++;
+              _pumpCovers();
+            }),
+      );
+    }
+  }
+
+  /// Moves every failed cover back to the head of the queue.
+  ///
+  /// Returns how many were requeued; the failed counter drops by that amount.
+  int retryFailedCoverPrefetch() {
+    if (_disposed || _coverFailed.isEmpty) {
+      return 0;
+    }
+    final failed = _coverFailed.toList(growable: false);
+    _coverFailed.clear();
+    for (final comicId in failed.reversed) {
+      _coverAttempts.remove(comicId);
+      if (_coverQueued.add(comicId)) {
+        _coverQueue.addFirst(comicId);
+      }
+    }
+    store.revision.value++;
+    _pumpCovers();
+    return failed.length;
+  }
 
   void _signal(String key) {
     final completer = _progress.remove(key);
@@ -214,7 +514,12 @@ class FkListCache {
         '（已获取 ${preload.succeeded} 页，失败 ${preload.failed} 页）';
   }
 
-  Future<void> _run(FkListIdentity identity, int token, int pages) async {
+  Future<void> _run(
+    FkListIdentity identity,
+    int token,
+    int pages, {
+    int? fromPage,
+  }) async {
     final key = identity.key;
     final slot = store.slot(identity);
     final preload = slot.preload
@@ -223,19 +528,25 @@ class FkListCache {
     store.revision.value++;
 
     try {
-      // Resume at the first incomplete page, but when the head is cached and a
-      // later run is still missing, do not spend a request re-fetching page 1.
-      // If everything is cached the run starts at page 1, which refreshes the
-      // top of the list so newly published comics show up.
-      var startPage = 1;
-      if (store.coversFullPage(slot, 1)) {
-        for (var page = 2; page <= pages; page++) {
+      // Solidified cache: never re-fetch a page that is already cached. A
+      // requested page starts there; otherwise resume at the first missing page
+      // inside the configured window.
+      int? firstMissing;
+      if (fromPage != null && fromPage > 0) {
+        firstMissing = fromPage;
+      } else {
+        for (var page = 1; page <= pages; page++) {
           if (!store.coversFullPage(slot, page)) {
-            startPage = page;
+            firstMissing = page;
             break;
           }
         }
       }
+      if (firstMissing == null) {
+        preload.stopReason = '全部已缓存';
+        return;
+      }
+      final startPage = firstMissing;
       final endPage = startPage + pages - 1;
       preload.targetPage = endPage;
       for (var page = startPage; page <= endPage; page++) {
@@ -246,7 +557,7 @@ class FkListCache {
           preload.stopReason = '已到列表末尾';
           return;
         }
-        if (page > startPage && store.coversFullPage(slot, page)) {
+        if (store.coversFullPage(slot, page)) {
           continue;
         }
         final delivered = await _fetchPage(
@@ -269,7 +580,12 @@ class FkListCache {
         preload.currentPage = page;
         _signal(key);
         store.revision.value++;
-        final waited = await _sleep(fkSuccessDelay, key, token, preload);
+        final waited = await _sleep(
+          Duration(seconds: currentFkPreloadIntervalSeconds()),
+          key,
+          token,
+          preload,
+        );
         if (!waited) {
           return;
         }
@@ -306,8 +622,12 @@ class FkListCache {
         return false;
       }
       final started = DateTime.now();
+      preload.requestStartedAt = started;
+      preload.requestingPage = page;
       try {
         final response = await _call(identity, page);
+        preload.requestStartedAt = null;
+        preload.requestingPage = 0;
         final elapsed = DateTime.now().difference(started).inMilliseconds;
         preload.addLog(
           FkRequestLogEntry(
@@ -323,8 +643,13 @@ class FkListCache {
           slot.redirectAid = response.redirectAid;
         }
         store.ingest(slot, page, response);
+        // Warm the list's cover cache in the background so later visits to this
+        // page do not need per-tile requests.
+        _enqueueCovers(response.content, page);
         return true;
       } catch (e) {
+        preload.requestStartedAt = null;
+        preload.requestingPage = 0;
         final elapsed = DateTime.now().difference(started).inMilliseconds;
         preload.addLog(
           FkRequestLogEntry(

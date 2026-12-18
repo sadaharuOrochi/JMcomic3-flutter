@@ -25,10 +25,22 @@ import 'package:jmcomic3/configs/web_dav_password.dart';
 import 'package:jmcomic3/configs/web_dav_sync_switch.dart';
 import 'package:jmcomic3/configs/web_dav_url.dart';
 import 'package:jmcomic3/configs/web_dav_username.dart';
+import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
+import 'package:jmcomic3/fk_ext/fk_migrate.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
+import 'package:jmcomic3/fk_ext/local/fk_my_tags.dart';
+import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
+import 'package:jmcomic3/fk_ext/search/fk_search_history.dart';
 
 import 'auto_clean.dart';
+import 'app_lock.dart';
 import 'categories_sort.dart';
+import 'detail_image_columns.dart';
+import 'fk_cache_root.dart';
+import 'pager_status_expanded.dart';
+import 'fk_preload_settings.dart';
 import 'download_and_export_to.dart';
 import 'export_path.dart';
 import 'export_rename.dart';
@@ -50,6 +62,9 @@ import 'pager_controller_mode.dart';
 import 'pager_view_mode.dart';
 
 Future initConfigs(BuildContext context) async {
+  // The cache root must be known before any store resolves its directory.
+  await initFkCacheRoot();
+  await migrateLegacyCacheLayout();
   await initPassed();
   await initAndroidVersion();
   await initAndroidDisplayMode();
@@ -71,9 +86,20 @@ Future initConfigs(BuildContext context) async {
     initPagerCoverRate(),
     initAutoClean(),
     FkListCache.instance.init(),
+    FkLocalFavorites.instance.init(),
+    FkDataCache.instance.init(),
+    FkImageCacheIndex.instance.init(),
+    FkSearchHistory.instance.init(),
+    FkMyTags.instance.init(),
+    FkViewLog.instance.init(),
+    initFkPreloadSettings(),
+    initAppLock(),
+    initDetailImageColumns(),
+    initPagerStatusExpanded(),
   ]);
-  // Run periodic cache cleanup in background to avoid slowing startup.
-  unawaited(runAutoCleanIfNeeded());
+  // Caches under the shared JMC directory are solidified: never run an
+  // automatic cleanup. Manual deletion lives in the cache list / image cache
+  // screens only.
   await initTheme();
   await initAppLocale();
   await reloadIsPro();

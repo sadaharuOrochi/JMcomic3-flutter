@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/about_screen.dart';
-import 'package:jmcomic3/screens/comments_screen.dart';
 import 'package:jmcomic3/screens/components/avatar.dart';
 import 'package:jmcomic3/screens/pro_oh_screen.dart';
 import 'package:jmcomic3/screens/pro_screen.dart';
@@ -17,6 +16,9 @@ import '../configs/theme.dart';
 import 'components/badge.dart';
 import 'downloads_screen.dart';
 import 'favorites_screen.dart';
+import 'cache_management_screen.dart';
+import 'my_tag_screen.dart';
+import 'preload_settings_screen.dart';
 
 class UserScreen extends StatefulWidget {
   const UserScreen({Key? key}) : super(key: key);
@@ -132,7 +134,9 @@ class _UserScreenState extends State<UserScreen>
                 _buildFavorites(),
                 _buildViewLog(),
                 _buildDownloads(),
-                _buildComments(),
+                _buildMyTags(),
+                _buildCacheManagement(),
+                _buildPreloadSettings(),
               ].map((child) => SizedBox(width: width, child: child)).toList(),
             );
           },
@@ -177,9 +181,19 @@ class _UserScreenState extends State<UserScreen>
                 onTap: _openDownloads,
               ),
               _buildMobileLibraryAction(
-                icon: Icons.chat_bubble_outline,
-                title: context.l10n.comments,
-                onTap: _openComments,
+                icon: Icons.storage_outlined,
+                title: context.l10n.tr('缓存管理', en: 'Cache management'),
+                onTap: _openCacheManagement,
+              ),
+              _buildMobileLibraryAction(
+                icon: Icons.sell_outlined,
+                title: context.l10n.tr('标签管理', en: 'Tag management'),
+                onTap: _openMyTags,
+              ),
+              _buildMobileLibraryAction(
+                icon: Icons.tune_outlined,
+                title: context.l10n.tr('设置', en: 'Settings'),
+                onTap: _openPreloadSettings,
                 last: true,
               ),
             ],
@@ -900,22 +914,61 @@ class _UserScreenState extends State<UserScreen>
     );
   }
 
-  Widget _buildComments() {
+  Widget _buildCacheManagement() {
     return _buildLibraryAction(
-      icon: Icons.chat_bubble_outline,
-      title: context.l10n.comments,
-      onTap: _openComments,
+      icon: Icons.storage_outlined,
+      title: context.l10n.tr('缓存管理', en: 'Cache management'),
+      onTap: _openCacheManagement,
+    );
+  }
+
+  Widget _buildPreloadSettings() {
+    return _buildLibraryAction(
+      icon: Icons.tune_outlined,
+      title: context.l10n.tr('设置', en: 'Settings'),
+      onTap: _openPreloadSettings,
+    );
+  }
+
+  Future<void> _openPreloadSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (BuildContext context) {
+          return const PreloadSettingsScreen();
+        },
+      ),
+    );
+  }
+
+  Widget _buildMyTags() {
+    return _buildLibraryAction(
+      icon: Icons.sell_outlined,
+      title: context.l10n.tr('标签管理', en: 'Tag management'),
+      onTap: _openMyTags,
+    );
+  }
+
+  Future<void> _openMyTags() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (BuildContext context) {
+          return const MyTagScreen();
+        },
+      ),
+    );
+  }
+
+  Future<void> _openCacheManagement() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (BuildContext context) {
+          return const CacheManagementScreen();
+        },
+      ),
     );
   }
 
   Future<void> _openFavorites() async {
-    if (!await ensureJwtAccess(
-          context,
-          feature: context.l10n.featureFavoritesFolder,
-        ) ||
-        !mounted) {
-      return;
-    }
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (BuildContext context) {
@@ -940,16 +993,6 @@ class _UserScreenState extends State<UserScreen>
       MaterialPageRoute(
         builder: (BuildContext context) {
           return const DownloadsScreen();
-        },
-      ),
-    );
-  }
-
-  void _openComments() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (BuildContext context) {
-          return const CommentsScreen();
         },
       ),
     );

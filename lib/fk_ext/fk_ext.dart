@@ -4,11 +4,18 @@
 /// the browse/search backend methods.
 library;
 
+export 'data/fk_data_cache.dart';
+export 'fk_flags.dart';
 export 'list_cache/fk_list_cache.dart';
 export 'list_cache/fk_list_debug.dart';
+export 'list_cache/fk_list_debug_button.dart';
 export 'list_cache/fk_list_disk.dart';
 export 'list_cache/fk_list_entry.dart';
 export 'list_cache/fk_list_identity.dart';
 export 'list_cache/fk_list_policy.dart';
 export 'list_cache/fk_list_segment.dart';
 export 'list_cache/fk_list_store.dart';
+export 'local/fk_local_favorites.dart';
+export 'local/fk_my_tags.dart';
+export 'local/fk_view_log.dart';
+export 'search/fk_search_history.dart';

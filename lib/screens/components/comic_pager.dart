@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:event/event.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -5,6 +7,9 @@ import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/pager_controller_mode.dart';
+import 'package:jmcomic3/configs/pager_status_expanded.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/comic_info_screen.dart';
 import 'package:jmcomic3/screens/components/content_builder.dart';
@@ -49,9 +54,32 @@ bool _isProRequiredMessage(String message) {
 /// to that page's header and the pager bar follows.
 class ComicPagerController extends ChangeNotifier {
   int? _requestedPage;
+  int _currentPage = 1;
 
-  /// Last page requested through [jumpToPage].
+  /// Last page requested through [jumpToPage] that has not been handled yet.
   int? get requestedPage => _requestedPage;
+
+  /// Takes the pending jump request so later repaints do not replay it.
+  ///
+  /// [reportPage] notifies on every visible page change, and the pager's
+  /// listener uses this to tell a fresh jump request from a plain repaint.
+  int? consumeRequestedPage() {
+    final page = _requestedPage;
+    _requestedPage = null;
+    return page;
+  }
+
+  /// Page the list is currently showing, reported by the pager.
+  int get currentPage => _currentPage;
+
+  /// Called by the pager whenever the visible page changes.
+  void reportPage(int page) {
+    if (page <= 0 || page == _currentPage) {
+      return;
+    }
+    _currentPage = page;
+    notifyListeners();
+  }
 
   /// Loads [page] if needed and jumps the list to it.
   void jumpToPage(int page) {
@@ -65,12 +93,14 @@ class ComicPager extends StatefulWidget {
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
   final ComicPagerController? controller;
+  final FkListIdentity? identity;
 
   const ComicPager({
     required this.onPage,
     this.longPressMenuItems,
     this.appendList,
     this.controller,
+    this.identity,
     Key? key,
   }) : super(key: key);
 
@@ -112,6 +142,7 @@ class _ComicPagerState extends State<ComicPager> {
           longPressMenuItems: widget.longPressMenuItems,
           appendList: widget.appendList,
           controller: widget.controller,
+          identity: widget.identity,
         );
       case PagerControllerMode.pager:
         return _PagerPager(
@@ -129,6 +160,7 @@ class _StreamPager extends StatefulWidget {
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
   final ComicPagerController? controller;
+  final FkListIdentity? identity;
 
   const _StreamPager({
     Key? key,
@@ -136,6 +168,7 @@ class _StreamPager extends StatefulWidget {
     this.longPressMenuItems,
     this.appendList,
     this.controller,
+    this.identity,
   }) : super(key: key);
 
   @override
@@ -148,14 +181,18 @@ class _StreamPagerState extends State<_StreamPager> {
   int _total = 0;
   int _pageSize = 0;
   int _currentPage = 1;
+  int _visiblePage = 1;
   bool _reachedEnd = false;
   int _consecutiveNoNewPages = 0;
   bool _viewportCheckQueued = false;
+  bool _statusExpanded = currentPagerStatusExpanded();
+  Timer? _statusTimer;
 
   bool get _noPro => !hasProAccess && _nextPage > _noProMax;
   bool get _needsManualNext => _consecutiveNoNewPages > _streamAutoSkipLimit;
 
   bool _joining = false;
+  bool _jumping = false;
   bool _joinSuccess = true;
   bool _joinBlockedByPro = false;
   String _joinErrorMessage = '';
@@ -166,6 +203,9 @@ class _StreamPagerState extends State<_StreamPager> {
   /// Anchor per page, used to scroll to a page header.
   final Map<int, GlobalKey> _sectionKeys = {};
 
+  /// Jump requested while a load was in flight; resumed once it settles.
+  int? _pendingJumpPage;
+
   /// Scroll offsets reported by [ComicList] (grid mode).
   Map<int, double> _sectionOffsets = const {};
 
@@ -173,12 +213,12 @@ class _StreamPagerState extends State<_StreamPager> {
       _sectionKeys.putIfAbsent(page, () => GlobalKey());
 
   Future<void> _join({int? requestedPage}) async {
-    final page = requestedPage ?? _nextPage;
+    final page = requestedPage ?? _nextPageToLoad();
     if (_joining) {
       return;
     }
     if (requestedPage == null &&
-        (_nextPage > _maxPage ||
+        (page > _maxPage ||
             _noPro ||
             _joinBlockedByPro ||
             _needsManualNext ||
@@ -222,8 +262,9 @@ class _StreamPagerState extends State<_StreamPager> {
       _consecutiveNoNewPages = incoming.isEmpty
           ? _consecutiveNoNewPages + 1
           : 0;
-      _nextPage = page + 1;
-      _data.addAll(incoming);
+      if (page >= _nextPage) {
+        _nextPage = page + 1;
+      }
       _sections.add(
         ComicListSection(
           page: page,
@@ -232,6 +273,15 @@ class _StreamPagerState extends State<_StreamPager> {
           anchorKey: _keyForPage(page),
         ),
       );
+      // Keep blocks in page order: loading page 3 from a jump that already
+      // appended page 5 must not leave 3 after 5 or hide it at the bottom.
+      _sections.sort((a, b) => a.page.compareTo(b.page));
+      _data
+        ..clear()
+        ..addAll([
+          for (final section in _sections)
+            ...section.items.whereType<ComicSimple>(),
+        ]);
       if (!mounted) {
         return;
       }
@@ -242,6 +292,7 @@ class _StreamPagerState extends State<_StreamPager> {
         _joining = false;
       });
       _scheduleViewportCheck();
+      _flushPendingJump();
     } catch (e, st) {
       final message = _extractErrorMessage(e);
       final blockedByPro = _isProRequiredMessage(message);
@@ -264,7 +315,18 @@ class _StreamPagerState extends State<_StreamPager> {
           ),
         );
       }
+      _flushPendingJump();
     }
+  }
+
+  /// Runs a jump that was clicked while [join] was still loading.
+  void _flushPendingJump() {
+    final page = _pendingJumpPage;
+    if (page == null || _joining) {
+      return;
+    }
+    _pendingJumpPage = null;
+    _jumpToPage(page);
   }
 
   final List<ComicSimple> _data = [];
@@ -311,6 +373,22 @@ class _StreamPagerState extends State<_StreamPager> {
     _controller = ScrollController();
     _controller.addListener(_onScroll);
     _join();
+    _syncStatusTimer();
+  }
+
+  void _syncStatusTimer() {
+    _statusTimer?.cancel();
+    if (!_statusExpanded) return;
+    _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  void _toggleStatusExpanded() {
+    final expanded = !_statusExpanded;
+    setState(() => _statusExpanded = expanded);
+    unawaited(setPagerStatusExpanded(expanded));
+    _syncStatusTimer();
   }
 
   @override
@@ -320,12 +398,14 @@ class _StreamPagerState extends State<_StreamPager> {
     _textEditController.dispose();
     _controller.removeListener(_onScroll);
     _controller.dispose();
+    _statusTimer?.cancel();
     super.dispose();
   }
 
   /// Jumps the list to the block of the page picked in the cache control tab.
   void _onControlPage() {
-    final page = widget.controller?.requestedPage;
+    // Consume so a plain page-change repaint does not replay the last jump.
+    final page = widget.controller?.consumeRequestedPage();
     if (!mounted || page == null) {
       return;
     }
@@ -333,51 +413,76 @@ class _StreamPagerState extends State<_StreamPager> {
   }
 
   Future<void> _jumpToPage(int page) async {
-    if (!_sections.any((section) => section.page == page)) {
-      // Not in the list yet: fetch it, which appends its block at the bottom.
-      await _join(requestedPage: page);
-    }
-    if (!mounted) {
+    if (_joining) {
+      // The pager is waiting for a page; resume the jump when that settles.
+      _pendingJumpPage = page;
       return;
     }
-    if (!_sections.any((section) => section.page == page)) {
-      return;
-    }
-    setState(() {
-      _currentPage = page;
-      _nextPage = page + 1;
-      _reachedEnd = false;
-      _consecutiveNoNewPages = 0;
-    });
-    // Give the new block one frame to lay out before measuring its offset.
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || !_controller.hasClients) {
-      return;
-    }
-    final target = _sectionOffsets[page];
-    if (target != null) {
-      final max = _controller.position.maxScrollExtent;
-      final offset = target < 0 ? 0.0 : (target > max ? max : target);
-      await _controller.animateTo(
-        offset,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOut,
-      );
-      return;
-    }
-    // Fallback (info view mode): ask the framework to reveal the header.
-    final anchor = _sectionKeys[page]?.currentContext;
-    if (anchor != null) {
-      try {
-        await Scrollable.ensureVisible(
-          anchor,
-          alignment: 0.0,
+    _jumping = true;
+    try {
+      if (!_sections.any((section) => section.page == page)) {
+        // Not in the list yet: fetch it, which appends its block at the bottom.
+        await _join(requestedPage: page);
+      }
+      if (!mounted) {
+        return;
+      }
+      if (!_sections.any((section) => section.page == page)) {
+        // A previous wait may have ended just before this page arrived.
+        await _join(requestedPage: page);
+      }
+      if (!mounted || !_sections.any((section) => section.page == page)) {
+        return;
+      }
+      setState(() {
+        _currentPage = page;
+        _visiblePage = page;
+        _nextPage = page + 1;
+        _reachedEnd = false;
+        _consecutiveNoNewPages = 0;
+      });
+      widget.controller?.reportPage(page);
+      // Give the new block one frame to lay out before measuring its offset.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !_controller.hasClients) {
+        return;
+      }
+      var target = _sectionOffsets[page];
+      if (target == null) {
+        // ComicList may report offsets one frame later after a sorted insert.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !_controller.hasClients) {
+          return;
+        }
+        target = _sectionOffsets[page];
+      }
+      if (target != null) {
+        final max = _controller.position.maxScrollExtent;
+        final offset = target < 0 ? 0.0 : (target > max ? max : target);
+        await _controller.animateTo(
+          offset,
           duration: const Duration(milliseconds: 280),
           curve: Curves.easeOut,
         );
-      } catch (e) {
-        debugPrient('ComicPager jump to page $page failed: $e');
+        return;
       }
+      // Fallback (info view mode): ask the framework to reveal the header.
+      final anchor = _sectionKeys[page]?.currentContext;
+      if (anchor != null) {
+        try {
+          await Scrollable.ensureVisible(
+            anchor,
+            alignment: 0.0,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOut,
+          );
+        } catch (e) {
+          debugPrient('ComicPager jump to page $page failed: $e');
+        }
+      }
+    } finally {
+      _jumping = false;
+      _flushPendingJump();
     }
   }
 
@@ -385,16 +490,22 @@ class _StreamPagerState extends State<_StreamPager> {
     if (!_controller.hasClients) {
       return;
     }
+    _reportVisiblePage();
     if (_joining ||
+        _jumping ||
         !_joinSuccess ||
         _reachedEnd ||
         _needsManualNext ||
-        _nextPage > _maxPage ||
         _noPro ||
         _joinBlockedByPro) {
       return;
     }
-    if (_controller.position.extentAfter < 300) {
+    final gapPage = _visiblePage + 1;
+    final hasGap =
+        gapPage > 0 &&
+        gapPage <= _maxPage &&
+        !_sections.any((section) => section.page == gapPage);
+    if (hasGap || _controller.position.extentAfter < 300) {
       _join();
     }
   }
@@ -406,6 +517,40 @@ class _StreamPagerState extends State<_StreamPager> {
       _viewportCheckQueued = false;
       if (mounted) _onScroll();
     });
+  }
+
+  /// Publishes the page the viewport is on, derived from the section offsets
+  /// reported by [ComicList]. Falls back to the last loaded page in the info
+  /// view, which does not report offsets.
+  void _reportVisiblePage() {
+    var page = _currentPage;
+    if (_sectionOffsets.isNotEmpty) {
+      final offset = _controller.hasClients ? _controller.offset : 0.0;
+      var bestTop = double.negativeInfinity;
+      for (final entry in _sectionOffsets.entries) {
+        final top = entry.value;
+        if (top <= offset + 8 && top >= bestTop) {
+          bestTop = top;
+          page = entry.key;
+        }
+      }
+    }
+    _visiblePage = page;
+    widget.controller?.reportPage(page);
+  }
+
+  /// Next page to fetch when the user scrolls down.
+  ///
+  /// Prefer the page immediately after the visible block, so a gap created by
+  /// jumping ahead (1,2,5) is filled with 3,4 instead of appending 6.
+  int _nextPageToLoad() {
+    final base = _visiblePage > 0 ? _visiblePage : _currentPage;
+    for (var candidate = base + 1; candidate <= _maxPage; candidate++) {
+      if (!_sections.any((section) => section.page == candidate)) {
+        return candidate;
+      }
+    }
+    return _nextPage;
   }
 
   Widget _gridStatusCard({VoidCallback? onTap, required Widget child}) {
@@ -605,6 +750,10 @@ class _StreamPagerState extends State<_StreamPager> {
       fontWeight: FontWeight.w300,
       color: theme.colorScheme.onSurfaceVariant,
     );
+    final statusStyle = theme.textTheme.labelSmall?.copyWith(
+      fontSize: 11,
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     final height = 14 + MediaQuery.textScalerOf(context).scale(12) * 1.35;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -617,43 +766,174 @@ class _StreamPagerState extends State<_StreamPager> {
           ),
         ),
       ),
-      child: GestureDetector(
-        onTap: _jumpPage,
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          height: height,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Text(
-                  context.l10n.tr(
-                    "已加载 $_currentPage / $_maxPage 页",
-                    en: "Loaded $_currentPage / $_maxPage pages",
+      child: Column(
+        children: [
+          SizedBox(
+            height: height,
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _jumpPage,
+                    behavior: HitTestBehavior.opaque,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            context.l10n.tr(
+                              "已加载 $_currentPage / $_maxPage 页",
+                              en: "Loaded $_currentPage / $_maxPage pages",
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: counterStyle,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            context.l10n.tr(
+                              "已加载 ${_data.length} / $_total 项",
+                              en: "Loaded ${_data.length} / $_total items",
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: counterStyle,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: counterStyle,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  context.l10n.tr(
-                    "已加载 ${_data.length} / $_total 项",
-                    en: "Loaded ${_data.length} / $_total items",
+                IconButton(
+                  tooltip: _statusExpanded
+                      ? context.l10n.tr('收起状态', en: 'Collapse status')
+                      : context.l10n.tr('展开状态', en: 'Expand status'),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _toggleStatusExpanded,
+                  icon: Icon(
+                    _statusExpanded ? Icons.expand_less : Icons.expand_more,
+                    size: 18,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: counterStyle,
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+          if (_statusExpanded)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _updateStatusText(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: statusStyle,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _preloadStatusText(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: statusStyle,
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
+    );
+  }
+
+  String _fmtElapsed(Duration duration) {
+    final seconds = duration.inMilliseconds / 1000.0;
+    return '${seconds.toStringAsFixed(seconds < 10 ? 1 : 0)}s';
+  }
+
+  String _updateStatusText() {
+    final identity = widget.identity;
+    if (identity == null) {
+      return context.l10n.tr('更新检查：未接入列表缓存', en: 'Update check: not connected');
+    }
+    final state = FkListCache.instance.updateStateOf(identity);
+    final elapsed = _fmtElapsed(state.elapsed);
+    switch (state.phase) {
+      case FkUpdateCheckPhase.idle:
+        return context.l10n.tr('更新检查：未开始', en: 'Update check: idle');
+      case FkUpdateCheckPhase.requesting:
+        return context.l10n.tr(
+          '更新检查：请求首页数据中 · $elapsed',
+          en: 'Update check: requesting page 1 · $elapsed',
+        );
+      case FkUpdateCheckPhase.updating:
+        return context.l10n.tr(
+          '更新检查：发现更新，补齐中 · 第 ${state.pagesFetched} 页 · $elapsed',
+          en: 'Update check: filling page ${state.pagesFetched} · $elapsed',
+        );
+      case FkUpdateCheckPhase.noUpdate:
+        return context.l10n.tr(
+          '更新检查：已完成，未发现更新 · $elapsed',
+          en: 'Update check: done, no updates · $elapsed',
+        );
+      case FkUpdateCheckPhase.synced:
+        return context.l10n.tr(
+          '更新检查：发现更新，已与缓存重叠 · ${state.pagesFetched} 页 · $elapsed',
+          en: 'Update check: updated and overlapped cache · ${state.pagesFetched} pages · $elapsed',
+        );
+      case FkUpdateCheckPhase.failed:
+        return context.l10n.tr(
+          '更新检查：失败 · ${state.error}',
+          en: 'Update check: failed · ${state.error}',
+        );
+    }
+  }
+
+  String _preloadStatusText() {
+    final identity = widget.identity;
+    if (identity == null) {
+      return context.l10n.tr('预加载：未接入列表缓存', en: 'Preload: not connected');
+    }
+    final slot = FkListCache.instance.store.peek(identity);
+    final preload = slot?.preload;
+    if (preload == null) {
+      return context.l10n.tr('预加载：未开始', en: 'Preload: idle');
+    }
+    final remaining = (preload.targetPage - preload.currentPage).clamp(
+      0,
+      9999,
+    );
+    final started = preload.requestStartedAt;
+    if (preload.running) {
+      if (started != null) {
+        return context.l10n.tr(
+          '预加载：请求第 ${preload.requestingPage} 页中 · '
+          '${_fmtElapsed(DateTime.now().difference(started))} · '
+          '已获取 ${preload.succeeded} 页 失败 ${preload.failed} 页 · 剩余 $remaining 页',
+          en: 'Preload: requesting page ${preload.requestingPage} · '
+              '${_fmtElapsed(DateTime.now().difference(started))} · '
+              '${preload.succeeded} ok / ${preload.failed} failed · $remaining left',
+        );
+      }
+      if (preload.nextRequestAt != null) {
+        return context.l10n.tr(
+          '预加载：休眠中，${preload.nextRequestLabel}请求下一页 · '
+          '已获取 ${preload.succeeded} 页 失败 ${preload.failed} 页 · 剩余 $remaining 页',
+          en: 'Preload: sleeping, next in ${preload.nextRequestLabel} · '
+              '${preload.succeeded} ok / ${preload.failed} failed · $remaining left',
+        );
+      }
+      return context.l10n.tr(
+        '预加载：准备中 · 已获取 ${preload.succeeded} 页 失败 ${preload.failed} 页 · 剩余 $remaining 页',
+        en: 'Preload: preparing · ${preload.succeeded} ok / ${preload.failed} failed · $remaining left',
+      );
+    }
+    final reason = preload.stopReason.isEmpty ? '空闲' : preload.stopReason;
+    return context.l10n.tr(
+      '预加载：$reason · 成功 ${preload.succeeded} 页 失败 ${preload.failed} 页',
+      en: 'Preload: $reason · ${preload.succeeded} ok / ${preload.failed} failed',
     );
   }
 
@@ -748,7 +1028,7 @@ class _PagerPagerState extends State<_PagerPager> {
   }
 
   void _onControlPage() {
-    final page = widget.controller?.requestedPage;
+    final page = widget.controller?.consumeRequestedPage();
     if (!mounted || page == null) {
       return;
     }
@@ -760,6 +1040,11 @@ class _PagerPagerState extends State<_PagerPager> {
   void initState() {
     super.initState();
     widget.controller?.addListener(_onControlPage);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller?.reportPage(_currentPage);
+      }
+    });
   }
 
   void _openPage(int page, {bool forceRefresh = false}) {
@@ -783,6 +1068,7 @@ class _PagerPagerState extends State<_PagerPager> {
       // FutureBuilder. Observe it now; FutureBuilder still renders the error.
       _pageFuture.ignore();
     });
+    widget.controller?.reportPage(page);
   }
 
   @override
