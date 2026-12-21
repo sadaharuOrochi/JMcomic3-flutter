@@ -88,7 +88,15 @@ class FkCacheRootMonitor {
         _bump();
       }
       if (!writable) {
-        _notifyMissing();
+        // Prefer the startup error (it carries the real errno) over the
+        // generic hint, and report it only once.
+        final detail = takeFkCacheRootStartupError();
+        if (detail.isNotEmpty) {
+          _lastNotice = DateTime.now();
+          FkCacheAlerts.instance.report('缓存目录创建失败：$detail');
+        } else {
+          _notifyMissing();
+        }
         if (prompt) {
           await _askForPermission();
         }

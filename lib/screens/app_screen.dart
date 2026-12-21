@@ -6,6 +6,7 @@ import 'package:jmcomic3/configs/daily_sign.dart';
 import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/configs/versions.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_import.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
 import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
 import 'package:jmcomic3/fk_ext/tasks/fk_task_manager.dart';
@@ -61,6 +62,9 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       if (mounted) defaultToast(context, message);
     });
     FkCacheRootMonitor.instance.start();
+    // Copies the legacy cache directory into the permission-free package
+    // directory once the user has granted access to it.
+    FkCacheImporter.instance.start();
     FkTaskManager.instance.start();
     // Runs while idle and keeps running in the background: the user explicitly
     // wants cache completion to continue when the app is not in front.
@@ -87,6 +91,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     setBackgroundUpdateOpenListener(null);
     WidgetsBinding.instance.removeObserver(this);
     FkCacheRootMonitor.instance.stop();
+    FkCacheImporter.instance.stop();
     FkIdleBackfill.instance.stop();
     FkTaskManager.instance.stop();
     _cacheAlertSub?.cancel();
@@ -103,6 +108,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(openBackgroundUpdateIfRequested(context));
       unawaited(FkCacheRootMonitor.instance.check());
+      FkCacheImporter.instance.kick();
       _refreshDailySign();
       _scheduleDailySignReset();
     }

@@ -17,7 +17,7 @@
 
 | 术语 | 含义 | 入口 |
 | --- | --- | --- |
-| 主目录 / 缓存主目录 | 全部缓存的根。默认 Android `/storage/emulated/0/Android/data/act.fk.jmc/-`（应用专属外部目录，无需 MANAGE），Windows `d:/script/data/JMC`。设置里可选路径，**与下载目录解耦**。 | `configs/fk_cache_root.dart`、`fk_ext/list_cache/fk_list_disk.dart` |
+| 主目录 / 缓存主目录 | 全部缓存的根。默认 Android 为**本应用专属外部目录** `/storage/emulated/<user>/Android/data/act.fk.jmc`（运行时由原生 `getExternalFilesDir(null)` 的父目录解析，双开/多用户也正确；**不需要任何存储权限**，不受“所有文件访问”回收影响）。Windows `d:/script/data/JMC`。设置里可选路径，**与下载目录解耦**。 | `configs/fk_cache_root.dart`、`fk_ext/list_cache/fk_list_disk.dart` |
 | 下载目录 | 后端下载/导出/备份目录，由“下载目录”设置控制，不决定缓存位置。 | `configs/download_and_export_to.dart` |
 | 列表缓存 | 浏览/搜索/MY_TAG 的分页数据，按列表身份分文件保存。 | `fk_ext/list_cache/fk_list_cache.dart` |
 | 列表接口预加载 | 只服务当前列表：逐页调用 `comics` / `comic_search` 补齐分页；已缓存页不重抓。进入新列表/详情会停止旧任务。 | `fk_ext/list_cache/fk_list_cache.dart` `_run` |
@@ -68,6 +68,8 @@
 - 数据文件一律 `.bin`（内容 JSON），图片 `.jmc`。
 - 旧布局（`/JMC/<包名>/`、`/JMC/tmp`、`/JMC/images`、`.json/.jsonl`）启动时迁移；迁移只移动不删除。
 - 主目录不可写：**不降级**，写入失败并在顶层 toast「缓存目录不可写」。收藏/浏览记录/标签/搜索历史/下载快照/列表/接口/图片缓存全部只写该主目录。
+- 启动自动建目录：`initConfigs` 里 `initFkCacheRoot()`（解析默认根）→ `ensureFkCacheRootDirectory()`（mkdir + 真实写入探针）。失败时把**完整异常串（含 errno）**写入日志并在 `FkCacheRootMonitor` 首次检查时顶层 toast「缓存目录创建失败：<路径>: <异常>」，只提示一次，绝不静默降级。
+- 旧目录导入：`fk_ext/fk_cache_import.dart` 监视 `/storage/emulated/0/-/JMC`。用户把它选为缓存主目录完成授权后，3s 内检测到可读即开始整树复制到默认根；开始、每秒进度、结束各有一条顶层 toast；写 `.fk_legacy_import_done` 标记避免重复；已按文件大小跳过重复文件（可断点续传）；复制完成后若当前主目录仍是该旧目录，自动切回默认根并 `reconfigure()`。
 - 目录解析失败不永久缓存：`FkListDisk`/`FkImageCache`/`FkDataCache` 在 root 为空时会在下一次读写操作自动重试（1s 节流）；权限恢复后无需重启即可继续。缓存读取本身不弹系统授权页（避免读操作长时间挂起）。
 - 权限监控：`fk_ext/fk_cache_root_monitor.dart` 每 30s 检查一次主目录可写性，并额外在应用回前台时检查；缺失权限时 toast 提示，但**启动时不再自动打开系统页**。权限状态通过 `revision` 通知列表；恢复或切换根后列表分页器自动重试，不再停留在 “Error, tap to retry”。
 - 导航栏授权按钮：缓存主目录不可写时，浏览/搜索/详情顶栏显示 `FkCachePermissionButton`。点击先请求“所有文件访问”，再打开原生 SAF 目录选择器（`ACTION_OPEN_DOCUMENT_TREE` + `EXTRA_INITIAL_URI`，定位到当前缓存根）重新授权；探针确认可写后才保存并 `reconfigure`。
@@ -84,6 +86,7 @@
 | `fk_cache_alerts.dart` | 缓存写入失败的错误广播（顶层 toast）。 |
 | `fk_cache_root_monitor.dart` | 定时/回前台检查缓存主目录权限；`revision` 通知列表自动重试；`reconfigure` 切换根后重载存储。 |
 | `fk_cache_root_access.dart` | 缓存根真实写入探针（`probeFkCacheRoot`），区分 SAF 授权与 `dart:io` 可写。 |
+| `fk_cache_import.dart` | 旧缓存目录 `/storage/emulated/0/-/JMC` → 默认根 的一次性整树复制（开始/每秒进度/结束 toast，标记文件防重复）。 |
 | `fk_storage.dart` | Android 存储权限申请（含“所有文件访问”）。 |
 | `fk_migrate.dart` | 旧布局 / 旧下载根 / home 回退目录迁移。 |
 | `list_cache/fk_list_identity.dart` | 列表身份（browse/search + slug/query + sort）、key、文件名、label。 |

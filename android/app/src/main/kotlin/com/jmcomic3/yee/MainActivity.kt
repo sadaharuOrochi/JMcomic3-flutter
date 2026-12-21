@@ -257,6 +257,7 @@ class MainActivity : FlutterActivity() {
                 "androidGetVersion" -> Build.VERSION.SDK_INT
                 "device_status" -> deviceStatus()
                 "androidStorageRoot" -> storageRoot()
+                "androidAppCacheRoot" -> appCacheRoot()
                 "androidDefaultExportsDir" -> androidDefaultExportsDir().absolutePath
                 "androidDirectoryPath" -> androidDirectoryPath(
                     call.arguments<String>() ?: throw IllegalArgumentException("Missing directory URI"),
@@ -491,6 +492,22 @@ class MainActivity : FlutterActivity() {
 
     fun storageRoot(): String {
         return Environment.getExternalStorageDirectory().absolutePath
+    }
+
+    /**
+     * The application's own package directory on external storage:
+     * `/storage/emulated/<user>/Android/data/<applicationId>`.
+     *
+     * This location belongs to the app itself, so reading and writing it needs
+     * no storage permission on Android 11+ and is not affected by the
+     * "All files access" app-op being revoked.
+     */
+    private fun appCacheRoot(): String {
+        val packageDir = getExternalFilesDir(null)?.parentFile
+        if (packageDir != null) {
+            return packageDir.absolutePath
+        }
+        return File(Environment.getExternalStorageDirectory(), "Android/data/$packageName").absolutePath
     }
 
     private fun picturesDir(): File {

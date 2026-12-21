@@ -78,8 +78,6 @@ class FkListDisk {
   /// Reason the primary location failed, shown in the debug dialog.
   String get resolveError => _resolveError ?? '';
 
-  static const _androidPrimary =
-      '/storage/emulated/0/Android/data/act.fk.jmc/-';
   static const _windowsPrimary = 'd:/script/data/JMC';
 
   Future<void> ensureReady() {
@@ -113,10 +111,12 @@ class FkListDisk {
           _root = await _ensureWritable(configured);
         }
         if (_root == null && configured == null) {
+          // The Android primary is the app's own package directory, resolved
+          // at runtime so 双开/多用户 设备上的 user id 不会被写死。
           final primary = Platform.isWindows
               ? _windowsPrimary
               : Platform.isAndroid
-              ? _androidPrimary
+              ? defaultFkCacheRoot()
               : null;
           if (primary != null) {
             _root = await _ensureWritable(primary);

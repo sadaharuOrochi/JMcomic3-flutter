@@ -332,8 +332,8 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               hasCustomFkCacheRoot()
                   ? currentFkCacheRoot()
                   : l10n.tr(
-                      '默认目录（/storage/emulated/0/Android/data/act.fk.jmc/-）',
-                      en: 'Default directory (/storage/emulated/0/Android/data/act.fk.jmc/-)',
+                      '默认目录（${defaultFkCacheRoot()}）',
+                      en: 'Default directory (${defaultFkCacheRoot()})',
                     ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,

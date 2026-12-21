@@ -178,7 +178,17 @@ if (-not $AabOnly) {
     } else {
         $signer = Resolve-ApkSigner -Root $repoRoot
         foreach ($apk in $apkFiles) {
-            & java -jar $signer verify $apk.FullName *> $null
+            # JAVA_TOOL_OPTIONS makes the JVM print a banner on stderr; with
+            # $ErrorActionPreference = 'Stop' PowerShell 5.1 turns redirected
+            # native stderr into a terminating NativeCommandError. Run the
+            # verifier with the preference relaxed and judge only the exit code.
+            $verifyPreference = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                & java -jar $signer verify $apk.FullName *> $null
+            } finally {
+                $ErrorActionPreference = $verifyPreference
+            }
             if ($LASTEXITCODE -ne 0) {
                 throw "Release APK is unsigned or invalid: $($apk.FullName). Configure android/key.properties for release signing, or rerun with -DebugSign for a test-install package."
             }

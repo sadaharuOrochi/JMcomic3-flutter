@@ -24,7 +24,7 @@ try {
         throw "Android reader regression failed with exit code $LASTEXITCODE"
     }
     # 测试结束保留退出阅读器后的进程，记录 Android 侧实际内存辅助数据。
-    & adb -s $DeviceId shell dumpsys meminfo com.jmcomic3.yee |
+    & adb -s $DeviceId shell dumpsys meminfo act.fk.jmc |
         Out-File -LiteralPath (Join-Path $outputRoot 'reader_exit_memory.txt') -Encoding utf8
 } finally {
     Stop-Transcript

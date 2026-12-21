@@ -925,6 +925,17 @@ class Methods {
     return await _transport.invokePlatform("androidDefaultExportsDir");
   }
 
+  /// The app's own external package directory
+  /// (`/storage/emulated/<user>/Android/data/act.fk.jmc`). Reading and writing
+  /// this path needs no storage permission.
+  Future<String> androidAppCacheRoot() async {
+    final path = await _transport.invokePlatform('androidAppCacheRoot');
+    if (path is! String || path.isEmpty) {
+      throw const FormatException('Missing Android app cache root');
+    }
+    return path;
+  }
+
   Future<String> androidDirectoryPath(Uri directory) async {
     final path = await _transport.invokePlatform(
       'androidDirectoryPath',

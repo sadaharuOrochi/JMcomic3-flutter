@@ -66,6 +66,9 @@ import 'pager_view_mode.dart';
 Future initConfigs(BuildContext context) async {
   // The cache root must be known before any store resolves its directory.
   await initFkCacheRoot();
+  // Create the root up front. A failure is logged with the full error and
+  // reported to the UI instead of degrading to another directory.
+  await ensureFkCacheRootDirectory();
   await migrateLegacyCacheLayout();
   await initPassed();
   await initAndroidVersion();
