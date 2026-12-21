@@ -8,8 +8,10 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/pager_controller_mode.dart';
 import 'package:jmcomic3/configs/pager_status_expanded.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/comic_info_screen.dart';
 import 'package:jmcomic3/screens/components/content_builder.dart';
@@ -54,6 +56,8 @@ bool _isProRequiredMessage(String message) {
 /// to that page's header and the pager bar follows.
 class ComicPagerController extends ChangeNotifier {
   int? _requestedPage;
+  int? _removedComicId;
+  bool _reloadRequested = false;
   int _currentPage = 1;
 
   /// Last page requested through [jumpToPage] that has not been handled yet.
@@ -86,6 +90,34 @@ class ComicPagerController extends ChangeNotifier {
     _requestedPage = page;
     notifyListeners();
   }
+
+  /// Drops the pager's in-memory data and reloads from page 1 (debug refresh).
+  void requestReload() {
+    _reloadRequested = true;
+    notifyListeners();
+  }
+
+  /// Removes a blocked comic from the currently rendered list immediately.
+  void removeComic(int comicId) {
+    _removedComicId = comicId;
+    notifyListeners();
+  }
+
+  /// Takes the pending removal so later repaints do not replay it.
+  int? consumeRemovedComic() {
+    final id = _removedComicId;
+    _removedComicId = null;
+    return id;
+  }
+
+  /// Takes the pending reload request so later repaints do not replay it.
+  bool consumeReloadRequest() {
+    if (!_reloadRequested) {
+      return false;
+    }
+    _reloadRequested = false;
+    return true;
+  }
 }
 
 class ComicPager extends StatefulWidget {
@@ -95,12 +127,16 @@ class ComicPager extends StatefulWidget {
   final ComicPagerController? controller;
   final FkListIdentity? identity;
 
+  /// Favorites list: show the album image count instead of the bookmark.
+  final bool showImageCount;
+
   const ComicPager({
     required this.onPage,
     this.longPressMenuItems,
     this.appendList,
     this.controller,
     this.identity,
+    this.showImageCount = false,
     Key? key,
   }) : super(key: key);
 
@@ -143,13 +179,16 @@ class _ComicPagerState extends State<ComicPager> {
           appendList: widget.appendList,
           controller: widget.controller,
           identity: widget.identity,
+          showImageCount: widget.showImageCount,
         );
       case PagerControllerMode.pager:
         return _PagerPager(
+          identity: widget.identity,
           onPage: widget.onPage,
           longPressMenuItems: widget.longPressMenuItems,
           appendList: widget.appendList,
           controller: widget.controller,
+          showImageCount: widget.showImageCount,
         );
     }
   }
@@ -161,6 +200,7 @@ class _StreamPager extends StatefulWidget {
   final List<Widget>? appendList;
   final ComicPagerController? controller;
   final FkListIdentity? identity;
+  final bool showImageCount;
 
   const _StreamPager({
     Key? key,
@@ -169,6 +209,7 @@ class _StreamPager extends StatefulWidget {
     this.appendList,
     this.controller,
     this.identity,
+    this.showImageCount = false,
   }) : super(key: key);
 
   @override
@@ -187,6 +228,7 @@ class _StreamPagerState extends State<_StreamPager> {
   bool _viewportCheckQueued = false;
   bool _statusExpanded = currentPagerStatusExpanded();
   Timer? _statusTimer;
+  Timer? _cacheRootReloadTimer;
 
   bool get _noPro => !hasProAccess && _nextPage > _noProMax;
   bool get _needsManualNext => _consecutiveNoNewPages > _streamAutoSkipLimit;
@@ -196,6 +238,7 @@ class _StreamPagerState extends State<_StreamPager> {
   bool _joinSuccess = true;
   bool _joinBlockedByPro = false;
   String _joinErrorMessage = '';
+  int? _taskToken;
 
   /// One block per fetched page, rendered with a page header before its covers.
   final List<ComicListSection> _sections = [];
@@ -370,10 +413,48 @@ class _StreamPagerState extends State<_StreamPager> {
     super.initState();
     proEvent.subscribe(_onProChanged);
     widget.controller?.addListener(_onControlPage);
+    FkCacheRootMonitor.instance.revision.addListener(_onCacheRootChanged);
+    _activateListTask();
     _controller = ScrollController();
     _controller.addListener(_onScroll);
     _join();
     _syncStatusTimer();
+  }
+
+  /// The cache root became writable or changed directory: retry a failed or
+  /// empty list instead of leaving the old "Error, tap to retry" card.
+  void _onCacheRootChanged() {
+    if (!mounted || widget.identity == null) {
+      return;
+    }
+    // reconfigure() can bump several times while stores reload; coalesce them
+    // into one fresh page-1 request.
+    _cacheRootReloadTimer?.cancel();
+    _cacheRootReloadTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || FkCacheRootMonitor.instance.writable != true) {
+        return;
+      }
+      _reloadFromStart();
+    });
+  }
+
+  void _activateListTask() {
+    final identity = widget.identity;
+    if (identity != null) {
+      _taskToken = FkTaskManager.instance.startListTask(identity);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _StreamPager oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.identity?.key != widget.identity?.key) {
+      final previous = oldWidget.identity;
+      if (previous != null) {
+        FkTaskManager.instance.stopListTask(previous, ownerToken: _taskToken);
+      }
+      _activateListTask();
+    }
   }
 
   void _syncStatusTimer() {
@@ -393,23 +474,74 @@ class _StreamPagerState extends State<_StreamPager> {
 
   @override
   void dispose() {
+    final identity = widget.identity;
+    if (identity != null) {
+      FkTaskManager.instance.stopListTask(identity, ownerToken: _taskToken);
+      FkTaskManager.instance.noteListScreenClosed(
+        identity,
+        ownerToken: _taskToken,
+      );
+    }
+    FkCacheRootMonitor.instance.revision.removeListener(_onCacheRootChanged);
     widget.controller?.removeListener(_onControlPage);
     proEvent.unsubscribe(_onProChanged);
     _textEditController.dispose();
     _controller.removeListener(_onScroll);
     _controller.dispose();
     _statusTimer?.cancel();
+    _cacheRootReloadTimer?.cancel();
     super.dispose();
   }
 
   /// Jumps the list to the block of the page picked in the cache control tab.
   void _onControlPage() {
+    if (!mounted) {
+      return;
+    }
+    final removed = widget.controller?.consumeRemovedComic();
+    if (removed != null) {
+      setState(() {
+        _data.removeWhere((comic) => comic.id == removed);
+        for (final section in _sections) {
+          section.items.removeWhere((comic) => comic.id == removed);
+        }
+      });
+      return;
+    }
+    if (widget.controller?.consumeReloadRequest() == true) {
+      _reloadFromStart();
+      return;
+    }
     // Consume so a plain page-change repaint does not replay the last jump.
     final page = widget.controller?.consumeRequestedPage();
-    if (!mounted || page == null) {
+    if (page == null) {
       return;
     }
     _jumpToPage(page);
+  }
+
+  /// Drops every loaded block and fetches page 1 again (debug refresh).
+  void _reloadFromStart() {
+    setState(() {
+      _data.clear();
+      _sections.clear();
+      _sectionKeys.clear();
+      _sectionOffsets = const {};
+      _maxPage = 1;
+      _nextPage = 1;
+      _total = 0;
+      _pageSize = 0;
+      _currentPage = 1;
+      _visiblePage = 1;
+      _reachedEnd = false;
+      _consecutiveNoNewPages = 0;
+      _joining = false;
+    });
+    if (_controller.hasClients) {
+      _controller.jumpTo(0);
+    }
+    widget.controller?.reportPage(1);
+    _join();
   }
 
   Future<void> _jumpToPage(int page) async {
@@ -737,6 +869,7 @@ class _StreamPagerState extends State<_StreamPager> {
                 ? [loadingCard, ...(widget.appendList ?? [])]
                 : widget.appendList,
             longPressMenuItems: widget.longPressMenuItems,
+            showImageCount: widget.showImageCount,
           ),
         ),
       ],
@@ -901,10 +1034,7 @@ class _StreamPagerState extends State<_StreamPager> {
     if (preload == null) {
       return context.l10n.tr('预加载：未开始', en: 'Preload: idle');
     }
-    final remaining = (preload.targetPage - preload.currentPage).clamp(
-      0,
-      9999,
-    );
+    final remaining = (preload.targetPage - preload.currentPage).clamp(0, 9999);
     final started = preload.requestStartedAt;
     if (preload.running) {
       if (started != null) {
@@ -912,7 +1042,8 @@ class _StreamPagerState extends State<_StreamPager> {
           '预加载：请求第 ${preload.requestingPage} 页中 · '
           '${_fmtElapsed(DateTime.now().difference(started))} · '
           '已获取 ${preload.succeeded} 页 失败 ${preload.failed} 页 · 剩余 $remaining 页',
-          en: 'Preload: requesting page ${preload.requestingPage} · '
+          en:
+              'Preload: requesting page ${preload.requestingPage} · '
               '${_fmtElapsed(DateTime.now().difference(started))} · '
               '${preload.succeeded} ok / ${preload.failed} failed · $remaining left',
         );
@@ -921,7 +1052,8 @@ class _StreamPagerState extends State<_StreamPager> {
         return context.l10n.tr(
           '预加载：休眠中，${preload.nextRequestLabel}请求下一页 · '
           '已获取 ${preload.succeeded} 页 失败 ${preload.failed} 页 · 剩余 $remaining 页',
-          en: 'Preload: sleeping, next in ${preload.nextRequestLabel} · '
+          en:
+              'Preload: sleeping, next in ${preload.nextRequestLabel} · '
               '${preload.succeeded} ok / ${preload.failed} failed · $remaining left',
         );
       }
@@ -946,17 +1078,21 @@ class _StreamPagerState extends State<_StreamPager> {
 }
 
 class _PagerPager extends StatefulWidget {
+  final FkListIdentity? identity;
   final Future<InnerComicPage> Function(int page) onPage;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
   final List<Widget>? appendList;
   final ComicPagerController? controller;
+  final bool showImageCount;
 
   const _PagerPager({
     Key? key,
     required this.onPage,
+    this.identity,
     this.longPressMenuItems,
     this.appendList,
     this.controller,
+    this.showImageCount = false,
   }) : super(key: key);
 
   @override
@@ -974,6 +1110,8 @@ class _PagerPagerState extends State<_PagerPager> {
   final Map<int, List<ComicSimple>> _pageCache = <int, List<ComicSimple>>{};
   final Map<int, String?> _pageTags = <int, String?>{};
   String? _currentTag;
+  int? _taskToken;
+  Timer? _cacheRootReloadTimer;
   late Future<void> _pageFuture = _load();
 
   void _cachePageData(int page, List<ComicSimple> list, String? tag) {
@@ -1028,8 +1166,34 @@ class _PagerPagerState extends State<_PagerPager> {
   }
 
   void _onControlPage() {
+    if (!mounted) {
+      return;
+    }
+    final removed = widget.controller?.consumeRemovedComic();
+    if (removed != null) {
+      setState(() {
+        _data.removeWhere((comic) => comic.id == removed);
+        for (final key in _pageCache.keys.toList()) {
+          _pageCache[key] = List<ComicSimple>.unmodifiable(
+            _pageCache[key]!.where((comic) => comic.id != removed),
+          );
+        }
+      });
+      return;
+    }
+    if (widget.controller?.consumeReloadRequest() == true) {
+      _pageCache.clear();
+      _pageTags.clear();
+      setState(() {
+        _currentPage = 1;
+        _pageFuture = _load(forceRefresh: true);
+        _pageFuture.ignore();
+      });
+      widget.controller?.reportPage(1);
+      return;
+    }
     final page = widget.controller?.consumeRequestedPage();
-    if (!mounted || page == null) {
+    if (page == null) {
       return;
     }
     // A single page is visible at a time here, so opening it *is* the jump.
@@ -1039,12 +1203,50 @@ class _PagerPagerState extends State<_PagerPager> {
   @override
   void initState() {
     super.initState();
+    final identity = widget.identity;
+    if (identity != null) {
+      _taskToken = FkTaskManager.instance.startListTask(identity);
+    }
     widget.controller?.addListener(_onControlPage);
+    FkCacheRootMonitor.instance.revision.addListener(_onCacheRootChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller?.reportPage(_currentPage);
       }
     });
+  }
+
+  void _onCacheRootChanged() {
+    if (!mounted || widget.identity == null) {
+      return;
+    }
+    _cacheRootReloadTimer?.cancel();
+    _cacheRootReloadTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || FkCacheRootMonitor.instance.writable != true) {
+        return;
+      }
+      _pageCache.clear();
+      _pageTags.clear();
+      setState(() {
+        _pageFuture = _load(forceRefresh: true);
+        _pageFuture.ignore();
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _PagerPager oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.identity?.key != widget.identity?.key) {
+      final previous = oldWidget.identity;
+      if (previous != null) {
+        FkTaskManager.instance.stopListTask(previous, ownerToken: _taskToken);
+      }
+      final identity = widget.identity;
+      if (identity != null) {
+        _taskToken = FkTaskManager.instance.startListTask(identity);
+      }
+    }
   }
 
   void _openPage(int page, {bool forceRefresh = false}) {
@@ -1073,6 +1275,16 @@ class _PagerPagerState extends State<_PagerPager> {
 
   @override
   void dispose() {
+    final identity = widget.identity;
+    if (identity != null) {
+      FkTaskManager.instance.stopListTask(identity, ownerToken: _taskToken);
+      FkTaskManager.instance.noteListScreenClosed(
+        identity,
+        ownerToken: _taskToken,
+      );
+    }
+    FkCacheRootMonitor.instance.revision.removeListener(_onCacheRootChanged);
+    _cacheRootReloadTimer?.cancel();
     widget.controller?.removeListener(_onControlPage);
     _textEditController.dispose();
     super.dispose();
@@ -1103,6 +1315,7 @@ class _PagerPagerState extends State<_PagerPager> {
                   ),
                 ],
                 longPressMenuItems: widget.longPressMenuItems,
+                showImageCount: widget.showImageCount,
               ),
             ),
           ],

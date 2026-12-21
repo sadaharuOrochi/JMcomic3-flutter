@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
 
 /// One cached data request, shown in the debug dialog.
@@ -35,12 +36,7 @@ class FkDataStat {
 }
 
 class _FkDataEntry {
-  const _FkDataEntry(
-    this.raw,
-    this.updatedAt,
-    this.createdAt,
-    this.entryCount,
-  );
+  const _FkDataEntry(this.raw, this.updatedAt, this.createdAt, this.entryCount);
 
   final String raw;
   final int updatedAt;
@@ -69,6 +65,7 @@ class FkDataCache {
   final Map<String, _FkDataEntry> _memory = {};
   final Map<String, Future<void>> _refreshing = {};
   Future<String?>? _dirFuture;
+  DateTime _lastDirAttempt = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> init() async {
     await _dir();
@@ -90,8 +87,17 @@ class FkDataCache {
     return created;
   }
 
-  Future<String?> _dir() {
-    return _dirFuture ??= () async {
+  Future<String?> _dir() async {
+    final pending = _dirFuture;
+    if (pending != null) {
+      return pending;
+    }
+    if (DateTime.now().difference(_lastDirAttempt) <
+        const Duration(seconds: 1)) {
+      return null;
+    }
+    _lastDirAttempt = DateTime.now();
+    final future = () async {
       await _disk.ensureReady();
       final root = _disk.rootPath;
       if (root == null) {
@@ -110,6 +116,13 @@ class FkDataCache {
         return null;
       }
     }();
+    _dirFuture = future;
+    final result = await future;
+    if (result == null) {
+      // Permission may be granted later; do not cache the failed resolution.
+      _dirFuture = null;
+    }
+    return result;
   }
 
   static const _buckets = ['api_list', 'api_detail', 'api_other'];
@@ -190,6 +203,26 @@ class FkDataCache {
     return cached.raw;
   }
 
+  /// Drops in-memory API snapshots without deleting files. Used when the
+  /// cache root changes so album/chapter data is re-read from the new root.
+  void resetSession() {
+    _memory.clear();
+    _refreshing.clear();
+    for (final stat in stats) {
+      stat
+        ..loaded = false
+        ..running = false
+        ..lastOk = null
+        ..updatedAt = null
+        ..lastAttemptAt = null
+        ..bytes = 0
+        ..createdAt = null
+        ..entryCount = 0
+        ..error = '';
+    }
+    _bump();
+  }
+
   Future<void> clear() async {
     _memory.clear();
     _refreshing.clear();
@@ -258,10 +291,7 @@ class FkDataCache {
       _memory.remove(key);
       if (dir != null) {
         try {
-          for (final file in [
-            _file(dir, key),
-            ..._legacyFiles(dir, key),
-          ]) {
+          for (final file in [_file(dir, key), ..._legacyFiles(dir, key)]) {
             if (await file.exists()) {
               await file.delete();
             }
@@ -413,6 +443,7 @@ class FkDataCache {
   Future<void> _write(String key, String raw, int at, int created) async {
     final dir = await _dir();
     if (dir == null) {
+      FkCacheAlerts.instance.report('接口缓存保存失败：缓存目录不可写');
       return;
     }
     try {
@@ -423,6 +454,7 @@ class FkDataCache {
       );
     } catch (e) {
       debugPrient('FkDataCache write failed [$key]: $e');
+      FkCacheAlerts.instance.report('接口缓存保存失败：缓存目录不可写');
     }
   }
 

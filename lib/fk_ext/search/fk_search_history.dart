@@ -7,6 +7,7 @@ import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
 
 /// Local, offline-first search history.
@@ -38,6 +39,8 @@ class FkSearchHistory {
     }
     return _loading ??= _restore();
   }
+
+  bool get loaded => _loaded;
 
   List<SearchHistory> get all => List.unmodifiable(_items);
 
@@ -124,30 +127,41 @@ class FkSearchHistory {
     }
   }
 
+  /// Drops the in-memory copy and re-reads from the cache root.
+  Future<void> reload() async {
+    _items.clear();
+    _loaded = false;
+    _loading = null;
+    _bump();
+    await init();
+  }
+
   Future<void> _restore() async {
     try {
       final root = await _root();
-      if (root != null) {
-        var file = File('$root/$_fileName');
-        if (!await file.exists()) {
-          final legacy = File('$root/search_history.json');
-          if (await legacy.exists()) {
-            file = legacy;
-          }
+      if (root == null) {
+        _loading = null;
+        return;
+      }
+      var file = File('$root/$_fileName');
+      if (!await file.exists()) {
+        final legacy = File('$root/search_history.json');
+        if (await legacy.exists()) {
+          file = legacy;
         }
-        if (await file.exists()) {
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is List) {
-            for (final item in decoded) {
-              if (item is! Map) {
-                continue;
-              }
-              final entry = SearchHistory.fromJson(
-                item.map((key, value) => MapEntry('$key', value)),
-              );
-              if (entry.searchQuery.trim().isNotEmpty) {
-                _items.add(entry);
-              }
+      }
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is! Map) {
+              continue;
+            }
+            final entry = SearchHistory.fromJson(
+              item.map((key, value) => MapEntry('$key', value)),
+            );
+            if (entry.searchQuery.trim().isNotEmpty) {
+              _items.add(entry);
             }
           }
         }
@@ -177,12 +191,15 @@ class FkSearchHistory {
     try {
       final root = await _root();
       if (root == null) {
+        FkCacheAlerts.instance.report('搜索历史保存失败：缓存目录不可写');
         return;
       }
       final data = [for (final entry in _items) entry.toJson()];
-      await File('$root/$_fileName').writeAsString(jsonEncode(data), flush: true);
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkSearchHistory save failed: $e');
+      FkCacheAlerts.instance.report('搜索历史保存失败：缓存目录不可写');
     }
   }
 

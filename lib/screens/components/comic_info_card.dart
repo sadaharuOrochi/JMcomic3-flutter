@@ -5,6 +5,8 @@ import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/publication_date.dart';
+import 'package:jmcomic3/fk_ext/images/fk_comic_image_counts.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/screens/comic_search_screen.dart';
 
 import '../../configs/display_jmcode.dart';
@@ -15,8 +17,15 @@ class ComicInfoCard extends StatelessWidget {
   final bool link;
   final ComicBasic comic;
 
-  const ComicInfoCard(this.comic, {this.link = false, Key? key})
-    : super(key: key);
+  /// Favorites list: show the album's image count instead of the bookmark.
+  final bool showImageCount;
+
+  const ComicInfoCard(
+    this.comic, {
+    this.link = false,
+    this.showImageCount = false,
+    Key? key,
+  }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
@@ -34,6 +43,9 @@ class ComicInfoCard extends StatelessWidget {
       color: scheme.primary,
       height: 1.4,
     );
+    final imageTotal = showImageCount
+        ? FkComicImageCounts.instance.totalOf(comic.id)
+        : 0;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -114,6 +126,37 @@ class ComicInfoCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ],
+                if (showImageCount) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.photo_library_outlined,
+                        color: scheme.primary,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '${imageTotal > 0 ? imageTotal : '--'}P',
+                        style: TextStyle(color: scheme.primary, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ] else if (FkLocalFavorites.instance.isFavorite(comic.id)) ...[
+                  const SizedBox(height: 4),
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.bookmark, color: Colors.red, size: 16),
+                      SizedBox(width: 4),
+                      Text(
+                        '已收藏',
+                        style: TextStyle(color: Colors.red, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ],
                 if (comic.author.trim().isNotEmpty) ...[
                   const SizedBox(height: 6),
                   link

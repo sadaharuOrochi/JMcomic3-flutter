@@ -10,8 +10,10 @@ import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 import 'components/browser_bottom_sheet.dart';
 import 'components/comic_floating_search_bar.dart';
 import 'components/comic_pager.dart';
+import 'components/fk_cache_permission_button.dart';
 import 'components/feedback.dart';
 import 'components/right_click_pop.dart';
+import 'components/types.dart';
 
 class ComicSearchScreen extends StatefulWidget {
   final String initKeywords;
@@ -66,6 +68,39 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
     super.dispose();
   }
 
+  Future<void> _blockComic(BuildContext context, ComicBasic comic) async {
+    final l10n = context.l10n;
+    final label = comic.name.trim().isEmpty ? 'ID ${comic.id}' : comic.name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('屏蔽', en: 'Block')),
+        content: Text(
+          l10n.tr(
+            '将永久屏蔽《$label》，之后不会在列表、浏览记录和详情缓存中显示。确定屏蔽？',
+            en: 'Permanently block "$label"? It will be hidden from lists, history and detail cache.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('确定屏蔽', en: 'Block')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await FkBlockList.instance.block(comic.id);
+    _pagerController.removeComic(comic.id);
+    if (context.mounted) {
+      defaultToast(context, l10n.tr('已屏蔽', en: 'Blocked'));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return rightClickPop(child: buildScreen(context), context: context);
@@ -83,6 +118,7 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
         appBar: AppBar(
           title: Text(_keywords),
           actions: [
+            const FkCachePermissionButton(),
             IconButton(
               onPressed: () {
                 // Local history is shown immediately; backend merges later.
@@ -100,7 +136,12 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
                 context,
                 _identity,
                 onPickPage: _pagerController.jumpToPage,
+                onRefreshList: _pagerController.requestReload,
               ),
+            ),
+            FkTaskManagerButton(
+              onPressed: () =>
+                  showFkTaskManagerDialog(context, identity: _identity),
             ),
             const BrowserBottomSheetAction(),
           ],
@@ -113,6 +154,12 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
               key: Key(_keywords),
               controller: _pagerController,
               identity: _identity,
+              longPressMenuItems: [
+                ComicLongPressMenuItem(
+                  context.l10n.tr('屏蔽', en: 'Block'),
+                  (comic) => _blockComic(context, comic),
+                ),
+              ],
               onPage: (int page) => FkListCache.instance.page(_identity, page),
             ),
           ),

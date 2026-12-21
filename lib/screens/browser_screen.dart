@@ -2,8 +2,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/log.dart';
-import 'package:jmcomic3/fk_ext/fk_ext.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/basic/navigator.dart';
+import 'package:jmcomic3/fk_ext/fk_ext.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/comic_pager.dart';
 import 'package:jmcomic3/screens/components/content_builder.dart';
@@ -11,11 +12,14 @@ import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 
 import '../configs/categories_sort.dart';
 import '../configs/login.dart';
+import '../configs/my_tag_insert_index.dart';
 import 'components/browser_bottom_sheet.dart';
 import 'components/comic_floating_search_bar.dart';
 import 'components/content_error.dart';
+import 'components/fk_cache_permission_button.dart';
 import 'components/content_loading.dart';
 import 'components/feedback.dart';
+import 'components/types.dart';
 import 'week_screen.dart';
 
 class BrowserScreenWrapper extends StatefulWidget {
@@ -80,7 +84,7 @@ class BrowserScreen extends StatefulWidget {
 }
 
 class _BrowserScreenState extends State<BrowserScreen>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, RouteAware {
   @override
   bool get wantKeepAlive => true;
 
@@ -89,6 +93,7 @@ class _BrowserScreenState extends State<BrowserScreen>
   String _slug = "";
   String? _myTag;
   final ComicPagerController _pagerController = ComicPagerController();
+  ModalRoute<void>? _route;
 
   Future<CategoriesResponse> _categories() async {
     final rsp = await methods.categories();
@@ -109,10 +114,71 @@ class _BrowserScreenState extends State<BrowserScreen>
     categoriesSortEvent.subscribe(_resort);
     FkMyTags.instance.revision.addListener(_onMyTagsChanged);
     FkListCache.instance.updateNotice.addListener(_onListUpdateNotice);
+    // The startup init can run before the cache root is readable; retry when
+    // this screen is shown so tags recovered later are not lost.
+    unawaited(_initMyTags());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && route != _route) {
+      routeObserver.unsubscribe(this);
+      _route = route;
+      routeObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPopNext() {
+    // Returning from search/detail/week makes this list the foreground again.
+    FkTaskManager.instance.startListTask(_identity, resumePreload: true);
+  }
+
+  Future<void> _initMyTags() async {
+    await FkMyTags.instance.init();
+    if (mounted) {
+      _onMyTagsChanged();
+    }
+  }
+
+  Future<void> _blockComic(BuildContext context, ComicBasic comic) async {
+    final l10n = context.l10n;
+    final label = comic.name.trim().isEmpty ? 'ID ${comic.id}' : comic.name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('屏蔽', en: 'Block')),
+        content: Text(
+          l10n.tr(
+            '将永久屏蔽《$label》，之后不会在列表、浏览记录和详情缓存中显示。确定屏蔽？',
+            en: 'Permanently block "$label"? It will be hidden from lists, history and detail cache.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('确定屏蔽', en: 'Block')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await FkBlockList.instance.block(comic.id);
+    _pagerController.removeComic(comic.id);
+    if (context.mounted) {
+      defaultToast(context, l10n.tr('已屏蔽', en: 'Blocked'));
+    }
   }
 
   @override
   void dispose() {
+    routeObserver.unsubscribe(this);
     _pagerController.dispose();
     categoriesSortEvent.unsubscribe(_resort);
     FkMyTags.instance.revision.removeListener(_onMyTagsChanged);
@@ -167,6 +233,12 @@ class _BrowserScreenState extends State<BrowserScreen>
       appBar: AppBar(
         title: Text(l10n.browse),
         actions: [
+          const FkCachePermissionButton(),
+          _buildDebugButton(context),
+          FkTaskManagerButton(
+            onPressed: () =>
+                showFkTaskManagerDialog(context, identity: _identity),
+          ),
           IconButton(
             tooltip: l10n.weekMustSee,
             onPressed: () async {
@@ -245,8 +317,14 @@ class _BrowserScreenState extends State<BrowserScreen>
                                   key: Key("$_slug|${_myTag ?? ''}"),
                                   controller: _pagerController,
                                   identity: _identity,
-                                  onPage: (int page) =>
-                                      FkListCache.instance.page(_identity, page),
+                                  longPressMenuItems: [
+                                    ComicLongPressMenuItem(
+                                      context.l10n.tr('屏蔽', en: 'Block'),
+                                      (comic) => _blockComic(context, comic),
+                                    ),
+                                  ],
+                                  onPage: (int page) => FkListCache.instance
+                                      .page(_identity, page),
                                 ),
                               ),
                             ],
@@ -324,29 +402,64 @@ class _BrowserScreenState extends State<BrowserScreen>
     );
   }
 
+  Widget _categoryChip(Categories category, {required bool selected}) {
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: 8),
+      child: ChoiceChip(
+        label: Text(category.name),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (value) {
+          if (value) {
+            setState(() {
+              _myTag = null;
+              _slug = category.slug;
+            });
+          }
+        },
+      ),
+    );
+  }
+
   Widget _buildCategoryFilters(
     BuildContext context,
     List<Categories> categories,
   ) {
     final scheme = Theme.of(context).colorScheme;
     final myTags = FkMyTags.instance.all;
+    // Insert the MY_TAG block after `insertAt` system categories: 0 puts it
+    // before the first category, 1 before the second, and so on.
+    final insertAt = currentMyTagInsertIndex().clamp(0, categories.length);
+    final myStart = insertAt;
     final labels = <String>[
+      for (var i = 0; i < categories.length; i++)
+        if (i < insertAt) categories[i].name,
       for (final tag in myTags) tag,
-      for (final category in categories) category.name,
+      for (var i = 0; i < categories.length; i++)
+        if (i >= insertAt) categories[i].name,
     ];
     final selectedIndex = _myTag != null
-        ? myTags.indexOf(_myTag!)
-        : myTags.length +
-              categories.indexWhere((category) => category.slug == _slug);
+        ? myStart + myTags.indexOf(_myTag!)
+        : () {
+            final categoryIndex = categories.indexWhere(
+              (category) => category.slug == _slug,
+            );
+            if (categoryIndex < 0) {
+              return -1;
+            }
+            return categoryIndex < insertAt
+                ? categoryIndex
+                : myStart + myTags.length + (categoryIndex - insertAt);
+          }();
     void select(int index) {
       if (index < 0) {
         return;
       }
-      if (index < myTags.length) {
-        setState(() => _myTag = myTags[index]);
+      if (index >= myStart && index < myStart + myTags.length) {
+        setState(() => _myTag = myTags[index - myStart]);
         return;
       }
-      final categoryIndex = index - myTags.length;
+      final categoryIndex = index < myStart ? index : index - myTags.length;
       if (categoryIndex < 0 || categoryIndex >= categories.length) {
         return;
       }
@@ -369,17 +482,10 @@ class _BrowserScreenState extends State<BrowserScreen>
             ),
           ),
         ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _CompactCategoryTabs(
-                labels: labels,
-                selectedIndex: selectedIndex < 0 ? 0 : selectedIndex,
-                onTab: select,
-              ),
-            ),
-            _buildDebugButton(context, dense: true),
-          ],
+        child: _CompactCategoryTabs(
+          labels: labels,
+          selectedIndex: selectedIndex < 0 ? 0 : selectedIndex,
+          onTab: select,
         ),
       );
     }
@@ -394,6 +500,12 @@ class _BrowserScreenState extends State<BrowserScreen>
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: [
+                  for (var i = 0; i < categories.length; i++)
+                    if (i < insertAt)
+                      _categoryChip(
+                        categories[i],
+                        selected: _myTag == null && categories[i].slug == _slug,
+                      ),
                   for (final tag in myTags)
                     Padding(
                       padding: const EdgeInsetsDirectional.only(end: 8),
@@ -409,46 +521,31 @@ class _BrowserScreenState extends State<BrowserScreen>
                         },
                       ),
                     ),
-                  for (final category in categories)
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 8),
-                      child: ChoiceChip(
-                        label: Text(category.name),
-                        selected: _myTag == null && category.slug == _slug,
-                        showCheckmark: false,
-                        onSelected: (selected) {
-                          if (selected) {
-                            setState(() {
-                              _myTag = null;
-                              _slug = category.slug;
-                            });
-                          }
-                        },
+                  for (var i = 0; i < categories.length; i++)
+                    if (i >= insertAt)
+                      _categoryChip(
+                        categories[i],
+                        selected: _myTag == null && categories[i].slug == _slug,
                       ),
-                    ),
                 ],
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 6, end: 16),
-            child: _buildDebugButton(context),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDebugButton(BuildContext context, {bool dense = false}) {
+  Widget _buildDebugButton(BuildContext context) {
     return FkListDebugButton(
       identity: _identity,
       currentPage: () => _pagerController.currentPage,
       pager: _pagerController,
-      dense: dense,
       onPressed: () => showFkListCacheDebug(
         context,
         _identity,
         onPickPage: _pagerController.jumpToPage,
+        onRefreshList: _pagerController.requestReload,
       ),
     );
   }

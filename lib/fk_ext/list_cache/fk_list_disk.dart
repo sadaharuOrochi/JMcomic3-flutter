@@ -2,9 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:jmcomic3/basic/log.dart';
-import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
-import 'package:jmcomic3/fk_ext/fk_storage.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
 
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
@@ -45,13 +44,17 @@ class FkListDisk {
 
   static void resetAll() {
     for (final disk in _instances) {
-      disk
-        .._resolved = false
-        .._root = null
-        .._resolving = null
-        .._degraded = false
-        .._resolveError = null;
+      disk.resetResolution();
     }
+  }
+
+  /// Forces this resolver to resolve the configured root again.
+  void resetResolution() {
+    _resolved = false;
+    _root = null;
+    _resolving = null;
+    _degraded = false;
+    _resolveError = null;
   }
 
   final String? _rootOverride;
@@ -61,6 +64,7 @@ class FkListDisk {
   bool _resolved = false;
   String? _resolveError;
   Future<void>? _resolving;
+  DateTime _lastResolveAttempt = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Directory actually used, or a placeholder when nothing is writable.
   String get rootLabel => _root ?? '(不可用)';
@@ -74,14 +78,27 @@ class FkListDisk {
   /// Reason the primary location failed, shown in the debug dialog.
   String get resolveError => _resolveError ?? '';
 
-  static const _androidPrimary = '/storage/emulated/0/-/JMC';
+  static const _androidPrimary =
+      '/storage/emulated/0/Android/data/act.fk.jmc/-';
   static const _windowsPrimary = 'd:/script/data/JMC';
 
   Future<void> ensureReady() {
-    if (_resolved) {
+    if (_resolved && _root != null) {
       return Future<void>.value();
     }
-    return _resolving ??= _resolve();
+    final pending = _resolving;
+    if (pending != null) {
+      return pending;
+    }
+    // A failed resolve must not be cached forever: the user may grant access
+    // later. Retry on the next operation, throttled to avoid disk churn.
+    if (_resolved &&
+        DateTime.now().difference(_lastResolveAttempt) <
+            const Duration(seconds: 1)) {
+      return Future<void>.value();
+    }
+    _lastResolveAttempt = DateTime.now();
+    return _resolving = _resolve();
   }
 
   Future<void> _resolve() async {
@@ -94,12 +111,8 @@ class FkListDisk {
         final configured = await _configuredRoot();
         if (configured != null) {
           _root = await _ensureWritable(configured);
-          if (_root == null && Platform.isAndroid) {
-            await requestAndroidStoragePermissions();
-            _root = await _ensureWritable(configured);
-          }
         }
-        if (_root == null) {
+        if (_root == null && configured == null) {
           final primary = Platform.isWindows
               ? _windowsPrimary
               : Platform.isAndroid
@@ -107,23 +120,19 @@ class FkListDisk {
               : null;
           if (primary != null) {
             _root = await _ensureWritable(primary);
-            if (_root == null && Platform.isAndroid) {
-              await requestAndroidStoragePermissions();
-              _root = await _ensureWritable(primary);
-            }
           }
         }
-        if (_root == null) {
-          if (Platform.isAndroid || Platform.isWindows) {
-            _degraded = true;
-          }
-          _root = await _ensureWritable(await _homeChild());
-        }
+      }
+      if (_root == null) {
+        // No fallback: cache data must stay in the configured root. Report the
+        // failure so the UI can toast instead of silently degrading.
+        FkCacheAlerts.instance.report('缓存目录不可写，无法保存数据');
       }
     } catch (e) {
       debugPrient('FkListDisk resolve failed: $e');
       _resolveError = '$e';
       _root = null;
+      FkCacheAlerts.instance.report('缓存目录不可写，无法保存数据');
     }
     _resolved = true;
     _resolving = null;
@@ -140,11 +149,6 @@ class FkListDisk {
     } catch (_) {
       return null;
     }
-  }
-
-  Future<String> _homeChild() async {
-    final home = await methods.getHomeDir();
-    return '${home.replaceAll(RegExp(r'[\\/]+$'), '')}/JMC';
   }
 
   Future<String?> _ensureWritable(String? path) async {
@@ -306,6 +310,7 @@ class FkListDisk {
       await file.writeAsString(buffer.toString(), flush: true);
     } catch (e) {
       debugPrient('FkListDisk write failed for ${identity.key}: $e');
+      FkCacheAlerts.instance.report('缓存写入失败：列表数据');
     }
   }
 
@@ -329,7 +334,8 @@ class FkListDisk {
     return 0;
   }
 
-  Future<void> delete(FkListIdentity identity) async {    final files = [
+  Future<void> delete(FkListIdentity identity) async {
+    final files = [
       _fileFor(identity),
       _legacyListsFileFor(identity),
       _legacyFileFor(identity),

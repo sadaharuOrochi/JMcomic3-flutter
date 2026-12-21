@@ -1,5 +1,6 @@
 package com.jmcomic3.yee
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -43,6 +44,8 @@ class MainActivity : FlutterActivity() {
     private var activityVisible = false
     private var activeAuthentication: AuthenticationRequest? = null
     @Volatile private var engineActive = false
+    private var pendingDirectoryResult: MethodChannel.Result? = null
+    private val directoryPickerRequestCode = 0x4A4D
 
     private class AuthenticationRequest {
         val results = LinkedBlockingQueue<Boolean>(1)
@@ -78,8 +81,85 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == directoryPickerRequestCode) {
+            val pending = pendingDirectoryResult
+            pendingDirectoryResult = null
+            if (pending != null) {
+                val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+                if (uri != null) {
+                    persistDirectoryGrant(uri)
+                    pending.success(uri.toString())
+                } else {
+                    pending.success(null)
+                }
+            }
+            return
+        }
         if (updateInstaller?.onActivityResult(requestCode) == true) return
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun persistDirectoryGrant(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (error: SecurityException) {
+            Log.w("JMComic3", "Persistable directory grant was not accepted: ${error.message}")
+        }
+    }
+
+    private fun androidPickDirectory(initialPath: String?, result: MethodChannel.Result) {
+        if (pendingDirectoryResult != null) {
+            result.error("directory_picker_busy", "Directory picker is already open", null)
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            )
+            initialTreeUri(initialPath)?.let {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, it)
+            }
+        }
+        pendingDirectoryResult = result
+        try {
+            startActivityForResult(intent, directoryPickerRequestCode)
+        } catch (error: Exception) {
+            pendingDirectoryResult = null
+            result.error("directory_picker", error.message, null)
+        }
+    }
+
+    /**
+     * Builds a tree URI for the current cache directory so the SAF picker
+     * opens there. Only primary shared storage has a stable document ID.
+     */
+    private fun initialTreeUri(path: String?): Uri? {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val primary = try {
+            Environment.getExternalStorageDirectory().canonicalPath
+        } catch (_: Exception) {
+            Environment.getExternalStorageDirectory().absolutePath
+        }
+        val relative = when {
+            trimmed == primary -> ""
+            trimmed.startsWith("$primary/") -> trimmed.removePrefix("$primary/")
+            else -> return null
+        }
+        return try {
+            val documentId = if (relative.isEmpty()) "primary:" else "primary:$relative"
+            val authority = "com.android.externalstorage.documents"
+            val tree = DocumentsContract.buildTreeDocumentUri(authority, documentId)
+            DocumentsContract.buildDocumentUriUsingTree(tree, documentId)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun onStart() {
@@ -105,6 +185,7 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         engineActive = false
+        cancelDirectoryPicker()
         cancelAuthentication()
         updateInstaller?.dispose()
         updateInstaller = null
@@ -119,11 +200,21 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         engineActive = false
+        cancelDirectoryPicker()
         cancelAuthentication()
         // Let already-started native operations finish, then release the
         // activity's workers instead of retaining idle threads after exit.
         pool.shutdown()
         super.onDestroy()
+    }
+
+    private fun cancelDirectoryPicker() {
+        val pending = pendingDirectoryResult ?: return
+        pendingDirectoryResult = null
+        try {
+            pending.success(null)
+        } catch (_: Exception) {
+        }
     }
 
     private fun cancelAuthentication() {
@@ -155,6 +246,10 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (call.method == "androidPickDirectory") {
+            androidPickDirectory(call.arguments<String>(), result)
+            return
+        }
         result.withCoroutine {
             when (call.method) {
                 "invoke" -> Jni.invoke(call.arguments<String>())
@@ -182,6 +277,18 @@ class MainActivity : FlutterActivity() {
         val uri = Uri.parse(value)
         require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) {
             "Expected a content tree URI"
+        }
+        // Persist the SAF grant so OEM ROMs (vivo/Funtouch, etc.) cannot drop
+        // it when the process is recycled. ACTION_OPEN_DOCUMENT_TREE grants
+        // persistable access; this call records it in the system.
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (error: SecurityException) {
+            Log.w("JMComic3", "Persistable SAF grant was not accepted: ${error.message}")
         }
         val documentId = DocumentsContract.getTreeDocumentId(uri)
         require(documentId.isNotEmpty()) { "Missing directory document ID" }

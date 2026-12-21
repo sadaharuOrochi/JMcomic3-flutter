@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
+import 'fk_block_list.dart';
 
 class FkViewLogEntry {
   FkViewLogEntry({
@@ -52,9 +54,14 @@ class FkViewLog {
     return _loading ??= _restore();
   }
 
-  /// Newest first.
+  bool get loaded => _loaded;
+
+  /// Newest first, excluding permanently blocked comics.
   List<FkViewLogEntry> get all {
-    final sorted = List<FkViewLogEntry>.from(_items);
+    final sorted = [
+      for (final entry in _items)
+        if (!FkBlockList.instance.contains(entry.comic.id)) entry,
+    ];
     sorted.sort((a, b) => b.time.compareTo(a.time));
     return List.unmodifiable(sorted);
   }
@@ -76,11 +83,7 @@ class FkViewLog {
     _upsert(entry);
   }
 
-  Future<void> recordProgress(
-    ComicBasic comic,
-    int chapterId,
-    int page,
-  ) async {
+  Future<void> recordProgress(ComicBasic comic, int chapterId, int page) async {
     await init();
     final index = _indexOf(comic.id);
     final simple = index >= 0 ? _items[index].comic : null;
@@ -185,43 +188,54 @@ class FkViewLog {
     categorySub: ComicSimpleCategory(),
   );
 
+  /// Drops the in-memory copy and re-reads from the cache root.
+  Future<void> reload() async {
+    _items.clear();
+    _loaded = false;
+    _loading = null;
+    _bump();
+    await init();
+  }
+
   Future<void> _restore() async {
     try {
       final root = await _root();
-      if (root != null) {
-        var file = File('$root/$_fileName');
-        if (!await file.exists()) {
-          final legacy = File('$root/view_log.json');
-          if (await legacy.exists()) {
-            file = legacy;
-          }
+      if (root == null) {
+        _loading = null;
+        return;
+      }
+      var file = File('$root/$_fileName');
+      if (!await file.exists()) {
+        final legacy = File('$root/view_log.json');
+        if (await legacy.exists()) {
+          file = legacy;
         }
-        if (await file.exists()) {
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is List) {
-            for (final item in decoded) {
-              if (item is! Map) {
-                continue;
+      }
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is! Map) {
+              continue;
+            }
+            final comic = item['comic'];
+            if (comic is! Map) {
+              continue;
+            }
+            try {
+              final entry = FkViewLogEntry(
+                comic: ComicSimple.fromJson(
+                  comic.map((key, value) => MapEntry('$key', value)),
+                ),
+                chapterId: _int(item['chapter']),
+                page: _int(item['page']),
+                time: _int(item['time']),
+              );
+              if (entry.comic.id > 0) {
+                _items.add(entry);
               }
-              final comic = item['comic'];
-              if (comic is! Map) {
-                continue;
-              }
-              try {
-                final entry = FkViewLogEntry(
-                  comic: ComicSimple.fromJson(
-                    comic.map((key, value) => MapEntry('$key', value)),
-                  ),
-                  chapterId: _int(item['chapter']),
-                  page: _int(item['page']),
-                  time: _int(item['time']),
-                );
-                if (entry.comic.id > 0) {
-                  _items.add(entry);
-                }
-              } catch (e) {
-                debugPrient('FkViewLog entry decode failed: $e');
-              }
+            } catch (e) {
+              debugPrient('FkViewLog entry decode failed: $e');
             }
           }
         }
@@ -248,6 +262,7 @@ class FkViewLog {
     try {
       final root = await _root();
       if (root == null) {
+        FkCacheAlerts.instance.report('浏览记录保存失败：缓存目录不可写');
         return;
       }
       final data = [
@@ -259,12 +274,11 @@ class FkViewLog {
             'time': entry.time,
           },
       ];
-      await File('$root/$_fileName').writeAsString(
-        jsonEncode(data),
-        flush: true,
-      );
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkViewLog save failed: $e');
+      FkCacheAlerts.instance.report('浏览记录保存失败：缓存目录不可写');
     }
   }
 

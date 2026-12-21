@@ -29,6 +29,7 @@ import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
 import 'package:jmcomic3/fk_ext/fk_migrate.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
+import 'package:jmcomic3/fk_ext/local/fk_block_list.dart';
 import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/fk_ext/local/fk_my_tags.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
@@ -41,6 +42,7 @@ import 'detail_image_columns.dart';
 import 'fk_cache_root.dart';
 import 'pager_status_expanded.dart';
 import 'fk_preload_settings.dart';
+import 'my_tag_insert_index.dart';
 import 'download_and_export_to.dart';
 import 'export_path.dart';
 import 'export_rename.dart';
@@ -87,6 +89,7 @@ Future initConfigs(BuildContext context) async {
     initAutoClean(),
     FkListCache.instance.init(),
     FkLocalFavorites.instance.init(),
+    FkBlockList.instance.init(),
     FkDataCache.instance.init(),
     FkImageCacheIndex.instance.init(),
     FkSearchHistory.instance.init(),
@@ -96,6 +99,7 @@ Future initConfigs(BuildContext context) async {
     initAppLock(),
     initDetailImageColumns(),
     initPagerStatusExpanded(),
+    initMyTagInsertIndex(),
   ]);
   // Caches under the shared JMC directory are solidified: never run an
   // automatic cleanup. Manual deletion lives in the cache list / image cache

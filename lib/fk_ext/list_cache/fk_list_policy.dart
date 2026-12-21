@@ -24,8 +24,9 @@ const int fkMaxRetries = 3;
 /// useful) segment is dropped.
 const int fkMaxSegments = 8;
 
-/// Lists kept in memory and on disk bookkeeping.
-const int fkMaxSlots = 12;
+/// Lists kept in memory and on disk bookkeeping. Cached lists are solidified
+/// user data, so this is generous rather than a short-lived session window.
+const int fkMaxSlots = 128;
 
 /// A list untouched for this long is dropped when the cache is opened again.
 const Duration fkSlotTtl = Duration(hours: 12);

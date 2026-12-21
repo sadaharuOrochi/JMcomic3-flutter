@@ -1,6 +1,6 @@
 # README-FK：离线优先分支变更与术语约定
 
-本文档记录本分支（`com.fk.jmcomic3`，应用名 `JMcomic3 FK`）到目前为止的功能变更、缓存目录约定和术语叫法，供后续开发和需求沟通对齐使用。
+本文档记录本分支（`act.fk.jmc`，应用名 `JMcomic3 FK`）到目前为止的功能变更、缓存目录约定和术语叫法，供后续开发和需求沟通对齐使用。
 
 基础工程结构见根目录 `intro.md`；列表缓存扩展见 `intro-扩展代码.md`。本文是这两者的补充，重点在“离线优先/固化缓存”相关的行为与命名。
 
@@ -10,7 +10,7 @@
 
 | 术语 | 含义 | 代码入口 |
 | --- | --- | --- |
-| **主目录 / 缓存主目录（CacheRoot）** | 所有缓存数据的根目录。默认 Android 为 `/storage/emulated/0/-/JMC`，Windows 为 `d:/script/data/JMC`。可在“书架 → 设置 → 缓存主目录”里改，与下载目录**无关**。配置键 `fkCacheRoot`。 | `lib/configs/fk_cache_root.dart`、`lib/fk_ext/list_cache/fk_list_disk.dart` |
+| **主目录 / 缓存主目录（CacheRoot）** | 所有缓存数据的根目录。默认 Android 为 `/storage/emulated/0/Android/data/act.fk.jmc/-`，Windows 为 `d:/script/data/JMC`。可在“书架 → 设置 → 缓存主目录”里改，与下载目录**无关**。配置键 `fkCacheRoot`。 | `lib/configs/fk_cache_root.dart`、`lib/fk_ext/list_cache/fk_list_disk.dart` |
 | **下载目录（DownloadDir）** | 后端下载/导出/备份使用的目录，由“下载目录”设置控制。缓存主目录不再跟随它。 | `lib/configs/download_and_export_to.dart`、后端 |
 | **列表缓存** | 浏览/搜索/自定义标签列表的分页数据（每页漫画 JSON），按列表身份（分类/关键词 + 排序）分文件保存。 | `lib/fk_ext/list_cache/fk_list_cache.dart`、`fk_list_store.dart`、`fk_list_disk.dart` |
 | **列表接口预加载（Page preload）** | 后台逐页调用 `comics` / `comic_search` 补齐列表分页的引擎；已缓存的页不再重抓。 | `fk_list_cache.dart::_run/_fetchPage` |
@@ -127,7 +127,7 @@
 
 ### 3.9 构建与签名
 
-- 包名 `com.fk.jmcomic3`，应用名 `JMcomic3 FK`，可与官方 `com.jmcomic3.yee` 共存。
+- 包名 `act.fk.jmc`，应用名 `JMcomic3 FK`，可与官方 `com.jmcomic3.yee` 及旧 FK `com.fk.jmcomic3` 共存。
 - 正式签名文件：`android/jmcomic3-fk-release.jks` + `android/key.properties`（均已被 gitignore，务必自行备份）。
 - 本地构建命令：
   - Android：`.\scripts\build_android_local.ps1 -NoDebugSign`

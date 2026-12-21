@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
-import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/basic/navigator.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
@@ -12,12 +11,17 @@ import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_button.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_dialog.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 
 import 'comic_download_screen.dart';
 import 'comic_reader_screen.dart';
+import 'detail_image_viewer_screen.dart';
 import 'comic_search_screen.dart';
 import 'components/comic_detail_header.dart';
+import 'components/fk_cache_permission_button.dart';
 import 'components/images.dart';
 import 'components/right_click_pop.dart';
 
@@ -81,12 +85,9 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   int _selectedChapterId = 0;
   Future<ChapterResponse>? _chapterFuture;
   final Map<String, String> _detailLocalPaths = {};
-  int _detailPreloadGeneration = 0;
-  int _detailTotal = 0;
-  int _detailRemaining = 0;
-  int _detailFailed = 0;
-  bool _detailPreloading = false;
-  final List<String> _detailFailedNames = [];
+  final Map<String, Size> _detailImageSizes = {};
+  bool _favorite = false;
+  int _imageRevision = 0;
   ModalRoute<void>? _route;
   late Future<AlbumResponse> _albumFuture = _loadAlbum();
   Future<int?>? _listingDateFuture;
@@ -106,7 +107,14 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         widget.comicId == comicId &&
         generation == _albumGeneration) {
       // The favorite flag is local: the backend snapshot may be stale.
-      album.isFavorite = FkLocalFavorites.instance.isFavorite(comicId);
+      await FkLocalFavorites.instance.init();
+      _favorite = FkLocalFavorites.instance.isFavorite(comicId);
+      album.isFavorite = _favorite;
+      if (_favorite) {
+        // Refresh the local entry with the album's real metadata (a favorite
+        // added before the album API resolved may only have the comic id).
+        await FkLocalFavorites.instance.updateComic(_favoriteEntry(album));
+      }
       // Remember which chapters belong to this comic so the cache list can
       // attribute chapter page folders to it.
       FkImageCacheIndex.instance.registerComic(
@@ -114,6 +122,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         name: album.name,
         chapters: [album.id, for (final series in album.series) series.id],
       );
+      FkTaskManager.instance.updateDetailComicName(album.name);
       // Opening the detail page is itself a history entry; refresh the
       // continue-reading target from the local record.
       await FkViewLog.instance.recordAlbum(album);
@@ -169,95 +178,36 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       } catch (_) {}
     }
     chapter ??= await methods.chapter(chapterId);
-    if (mounted) {
+    if (mounted && chapterId == _selectedChapterId) {
       _detailLocalPaths
         ..clear()
         ..addAll(locals);
-      _startDetailPreload(chapter);
+      FkTaskManager.instance.updateDetailChapter(
+        chapterId: chapter.id,
+        chapterName: chapter.name,
+        images: chapter.images,
+        localPaths: Map<String, String>.from(locals),
+      );
     }
     return chapter;
   }
 
-  /// Preloads every image of the selected chapter; leaving the page or
-  /// selecting another chapter invalidates the generation.
-  void _startDetailPreload(ChapterResponse chapter) {
-    final generation = ++_detailPreloadGeneration;
-    _detailTotal = chapter.images.length;
-    _detailRemaining = _detailTotal;
-    _detailFailed = 0;
-    _detailFailedNames.clear();
-    _detailPreloading = _detailTotal > 0;
-    if (mounted) setState(() {});
-    unawaited(_runDetailPreload(chapter.images, generation));
-  }
-
-  Future<void> _runDetailPreload(List<String> names, int generation) async {
-    for (var index = 0; index < names.length; index++) {
-      if (!mounted || generation != _detailPreloadGeneration) return;
-      final name = names[index];
-      try {
-        await resolvePageImagePath(
-          _selectedChapterId,
-          name,
-          localPath: _detailLocalPaths[name],
-          localOnly: _detailLocalPaths.containsKey(name),
-        );
-      } catch (_) {
-        if (generation != _detailPreloadGeneration) return;
-        _detailFailedNames.add(name);
-        if (mounted) setState(() => _detailFailed++);
-      }
-      if (mounted && generation == _detailPreloadGeneration) {
-        setState(() => _detailRemaining = names.length - index - 1);
-      }
-    }
-    if (mounted && generation == _detailPreloadGeneration) {
-      setState(() => _detailPreloading = false);
-    }
-  }
-
-  Future<void> _retryDetailPreload() async {
-    if (_detailPreloading || _detailFailedNames.isEmpty) return;
-    final generation = ++_detailPreloadGeneration;
-    final failed = List<String>.from(_detailFailedNames);
-    _detailFailedNames.clear();
-    setState(() {
-      _detailPreloading = true;
-      _detailRemaining = failed.length;
-      _detailFailed = 0;
-    });
-    for (var index = 0; index < failed.length; index++) {
-      if (!mounted || generation != _detailPreloadGeneration) return;
-      final name = failed[index];
-      try {
-        await resolvePageImagePath(
-          _selectedChapterId,
-          name,
-          localPath: _detailLocalPaths[name],
-          localOnly: _detailLocalPaths.containsKey(name),
-        );
-      } catch (_) {
-        if (generation != _detailPreloadGeneration) return;
-        _detailFailedNames.add(name);
-        if (mounted) setState(() => _detailFailed++);
-      }
-      if (mounted && generation == _detailPreloadGeneration) {
-        setState(() => _detailRemaining = failed.length - index - 1);
-      }
-    }
-    if (mounted && generation == _detailPreloadGeneration) {
-      setState(() => _detailPreloading = false);
-    }
+  void _openDetailImage(ChapterResponse chapter, int index) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DetailImageViewerScreen(
+          chapterId: chapter.id,
+          images: chapter.images,
+          localPaths: Map<String, String>.from(_detailLocalPaths),
+          title: chapter.name,
+          initialIndex: index,
+        ),
+      ),
+    );
   }
 
   Future<void> _cycleDetailImageSize() async {
-    final columns = currentDetailImageColumns();
-    final next = columns == 1
-        ? 3
-        : columns == 3
-        ? 5
-        : 1;
-    await setDetailImageColumns(next);
+    await cycleDetailImageColumns();
     if (mounted) setState(() {});
   }
 
@@ -276,6 +226,51 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     );
   }
 
+  /// Minimal local-favorite payload available before the album API resolves.
+  ComicSimple _favoriteEntryFromSimple() {
+    final simple = effectiveComicInfoSimple(widget.simple, widget.comicId);
+    return ComicSimple(
+      id: widget.comicId,
+      author: simple?.author ?? '',
+      description: simple?.description ?? '',
+      name: simple?.name ?? '',
+      image: simple?.image ?? '',
+      updateAt: simple?.updateAt,
+      addtime: simple?.addtime,
+      category: ComicSimpleCategory(),
+      categorySub: ComicSimpleCategory(),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _favorite = FkLocalFavorites.instance.isFavorite(widget.comicId);
+    FkTaskManager.instance.enterDetailTask(
+      comicId: widget.comicId,
+      comicName:
+          effectiveComicInfoSimple(widget.simple, widget.comicId)?.name ??
+          'ID ${widget.comicId}',
+    );
+    FkTaskManager.instance.revision.addListener(_onTaskChanged);
+    unawaited(_initFavorite());
+  }
+
+  void _onTaskChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _imageRevision++);
+  }
+
+  Future<void> _initFavorite() async {
+    await FkLocalFavorites.instance.init();
+    if (!mounted) return;
+    setState(() {
+      _favorite = FkLocalFavorites.instance.isFavorite(widget.comicId);
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -291,16 +286,21 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   void didUpdateWidget(covariant ComicInfoScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.comicId != widget.comicId) {
+      FkTaskManager.instance.exitDetailTask(oldWidget.comicId);
+      FkTaskManager.instance.enterDetailTask(
+        comicId: widget.comicId,
+        comicName:
+            effectiveComicInfoSimple(widget.simple, widget.comicId)?.name ??
+            'ID ${widget.comicId}',
+      );
       _listingDateFuture = null;
       _albumFuture = _loadAlbum();
       _viewFuture = methods.findViewLog(widget.comicId);
-      _detailPreloadGeneration++;
-      _detailTotal = 0;
-      _detailRemaining = 0;
-      _detailFailed = 0;
-      _detailPreloading = false;
-      _detailFailedNames.clear();
       _detailLocalPaths.clear();
+      _detailImageSizes.clear();
+      _imageRevision++;
+      _favorite = FkLocalFavorites.instance.isFavorite(widget.comicId);
+      unawaited(_initFavorite());
     }
   }
 
@@ -313,7 +313,8 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
 
   @override
   void dispose() {
-    _detailPreloadGeneration++;
+    FkTaskManager.instance.revision.removeListener(_onTaskChanged);
+    FkTaskManager.instance.exitDetailTask(widget.comicId);
     routeObserver.unsubscribe(this);
     super.dispose();
   }
@@ -341,9 +342,8 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   );
 
   Future<void> _download(AlbumResponse album) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ComicDownloadScreen(album)),
-    );
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => ComicDownloadScreen(album)));
     if (!mounted) return;
     try {
       final download = await methods.downloadAlbumById(album.id);
@@ -367,16 +367,20 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     );
   }
 
-  Future<void> _changeFavourite(AlbumResponse album) async {
+  Future<void> _changeFavourite(AlbumResponse? album) async {
     if (_favouriteLoading) return;
     if (!mounted) {
       return;
     }
     setState(() => _favouriteLoading = true);
     try {
+      // Guest favorites are local, so this works before the album API returns.
+      await FkLocalFavorites.instance.init();
       final response = await methods.setFavorite(
-        album.id,
-        comic: _favoriteEntry(album),
+        widget.comicId,
+        comic: album == null
+            ? _favoriteEntryFromSimple()
+            : _favoriteEntry(album),
       );
       if (!mounted) return;
       if (const {
@@ -392,20 +396,26 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               : response.msg,
         );
       }
+      final favorite = switch (response.type.toLowerCase()) {
+        'add' => true,
+        'remove' => false,
+        _ => !_favorite,
+      };
       setState(() {
-        album.isFavorite = switch (response.type.toLowerCase()) {
-          'add' => true,
-          'remove' => false,
-          _ => !album.isFavorite,
-        };
+        _favorite = favorite;
+        album?.isFavorite = favorite;
       });
       defaultToast(
         context,
-        album.isFavorite
+        favorite
             ? context.l10n.tr('收藏成功', en: 'Favorited')
             : context.l10n.tr('已取消收藏', en: 'Removed from favorites'),
       );
-      if (album.isFavorite) {
+      if (favorite) {
+        if (album != null) {
+          // Persist real metadata once it is available.
+          await FkLocalFavorites.instance.updateComic(_favoriteEntry(album));
+        }
         if (!await fav(context) || !mounted || favData.isEmpty) return;
         final folder = await chooseMapDialog<int>(
           context,
@@ -417,7 +427,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         );
         if (!mounted) return;
         if (folder != null && folder != 0) {
-          await methods.comicFavoriteFolderMove(album.id, folder);
+          await methods.comicFavoriteFolderMove(widget.comicId, folder);
           if (mounted) {
             defaultToast(
               context,
@@ -456,6 +466,10 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                 context.l10n.tr('返回', en: 'Back'),
               ),
               actions: [
+                const FkCachePermissionButton(),
+                FkTaskManagerButton(
+                  onPressed: () => showFkTaskManagerDialog(context),
+                ),
                 if (!_isDownloaded)
                   _navButton(
                     Icons.file_download_outlined,
@@ -463,14 +477,10 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                     context.l10n.tr('下载', en: 'Download'),
                   ),
                 _navButton(
-                  album?.isFavorite == true
-                      ? Icons.bookmark
-                      : Icons.bookmark_border,
-                  album == null || _favouriteLoading
-                      ? null
-                      : () => _changeFavourite(album),
+                  _favorite ? Icons.bookmark : Icons.bookmark_border,
+                  _favouriteLoading ? null : () => _changeFavourite(album),
                   context.l10n.tr('收藏', en: 'Favorites'),
-                  color: album?.isFavorite == true ? Colors.red : null,
+                  color: _favorite ? Colors.red : null,
                 ),
                 const SizedBox(width: 8),
               ],
@@ -690,15 +700,14 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                   showCheckmark: false,
                   onSelected: (selected) {
                     if (!selected || chapter.id == _selectedChapterId) return;
+                    FkTaskManager.instance.prepareDetailChapter(
+                      chapterId: chapter.id,
+                      chapterName: chapter.name,
+                    );
                     setState(() {
                       _selectedChapterId = chapter.id;
                       _detailLocalPaths.clear();
-                      _detailTotal = 0;
-                      _detailRemaining = 0;
-                      _detailFailed = 0;
-                      _detailPreloading = false;
-                      _detailFailedNames.clear();
-                      _detailPreloadGeneration++;
+                      _detailImageSizes.clear();
                       _chapterFuture = _loadDetailChapter(album, chapter.id);
                     });
                   },
@@ -727,7 +736,9 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                     );
                   }),
                   icon: const Icon(Icons.refresh),
-                  label: Text(context.l10n.tr('加载章节失败，重试', en: 'Retry chapter')),
+                  label: Text(
+                    context.l10n.tr('加载章节失败，重试', en: 'Retry chapter'),
+                  ),
                 ),
               );
             }
@@ -744,6 +755,16 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               );
             }
             final columns = currentDetailImageColumns();
+            if (columns <= 1) {
+              // Large mode: full width, natural aspect ratio, never cropped.
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var index = 0; index < chapter.images.length; index++)
+                    _largeDetailImage(chapter, index),
+                ],
+              );
+            }
             return GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
@@ -758,15 +779,20 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               itemBuilder: (context, index) {
                 final name = chapter.images[index];
                 final localPath = _detailLocalPaths[name];
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: SizedBox.expand(
-                    child: JMPageImage(
-                      chapter.id,
-                      name,
-                      localPath: localPath,
-                      localOnly: localPath != null,
-                      preserveSourceAspectRatio: true,
+                return GestureDetector(
+                  onTap: () => _openDetailImage(chapter, index),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: SizedBox.expand(
+                      child: JMPageImage(
+                        chapter.id,
+                        name,
+                        localPath: localPath,
+                        localOnly: localPath != null,
+                        cacheOnly: true,
+                        cacheRevision: _imageRevision,
+                        preserveSourceAspectRatio: true,
+                      ),
                     ),
                   ),
                 );
@@ -778,27 +804,85 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     );
   }
 
+  /// Large mode draws one page per row at its real aspect ratio. The image
+  /// keeps its full width and `BoxFit.contain` prevents any cropping.
+  Widget _largeDetailImage(ChapterResponse chapter, int index) {
+    final name = chapter.images[index];
+    final localPath = _detailLocalPaths[name];
+    final size = _detailImageSizes[name];
+    final ratio = size != null && size.width > 0 && size.height > 0
+        ? size.width / size.height
+        : 3 / 4;
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: index == chapter.images.length - 1 ? 0 : 6,
+      ),
+      child: GestureDetector(
+        onTap: () => _openDetailImage(chapter, index),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: AspectRatio(
+            aspectRatio: ratio,
+            child: JMPageImage(
+              chapter.id,
+              name,
+              localPath: localPath,
+              localOnly: localPath != null,
+              cacheOnly: true,
+              cacheRevision: _imageRevision,
+              preserveSourceAspectRatio: true,
+              fit: BoxFit.contain,
+              onTrueSize: (measured) {
+                if (!mounted || measured.width <= 0 || measured.height <= 0) {
+                  return;
+                }
+                final previous = _detailImageSizes[name];
+                if (previous != null &&
+                    (previous.width - measured.width).abs() < .5 &&
+                    (previous.height - measured.height).abs() < .5) {
+                  return;
+                }
+                setState(() => _detailImageSizes[name] = measured);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _preloadStatus(BuildContext context) {
-    if (_detailPreloading) {
+    final stats = FkTaskManager.instance.detail;
+    if (stats.comicId != widget.comicId ||
+        stats.chapterId != _selectedChapterId) {
+      return const SizedBox.shrink();
+    }
+    if (stats.running) {
       return Text(
         context.l10n.tr(
-          '预加载中 剩余$_detailRemaining',
-          en: 'Preloading $_detailRemaining left',
+          '预加载中 剩余${stats.remaining}',
+          en: 'Preloading ${stats.remaining} left',
         ),
         style: Theme.of(context).textTheme.bodySmall,
       );
     }
-    if (_detailFailed > 0) {
+    if (stats.failed > 0) {
       return TextButton(
-        onPressed: _retryDetailPreload,
+        onPressed: () => FkTaskManager.instance.retryDetailFailed(),
         child: Text(
-          context.l10n.tr('失败 $_detailFailed · 重试', en: 'Failed $_detailFailed · Retry'),
+          context.l10n.tr(
+            '失败 ${stats.failed} · 重试',
+            en: 'Failed ${stats.failed} · Retry',
+          ),
         ),
       );
     }
-    if (_detailTotal > 0) {
+    if (stats.total > 0) {
       return Text(
-        context.l10n.tr('共 $_detailTotal 张', en: '$_detailTotal images'),
+        context.l10n.tr(
+          '已缓存 ${stats.cached} / ${stats.total} 张',
+          en: '${stats.cached} / ${stats.total} cached',
+        ),
         style: Theme.of(context).textTheme.bodySmall,
       );
     }
@@ -830,9 +914,9 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                     tooltip: context.l10n.tr('图片大小', en: 'Image size'),
                     onPressed: _cycleDetailImageSize,
                     icon: Icon(
-                      currentDetailImageColumns() == 1
+                      currentDetailImageMode() == detailImageModeLarge
                           ? Icons.filter_1
-                          : currentDetailImageColumns() == 5
+                          : currentDetailImageMode() == detailImageModeSmall
                           ? Icons.grid_view
                           : Icons.view_module,
                     ),
@@ -848,15 +932,15 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                         return FilledButton.icon(
                           onPressed: album == null || target == null
                               ? null
-                              : () => _read(
-                                  album,
-                                  target.chapterId,
-                                  target.page,
-                                ),
+                              : () =>
+                                    _read(album, target.chapterId, target.page),
                           icon: const Icon(Icons.menu_book),
                           label: Text(
                             target?.continuing == true
-                                ? context.l10n.tr('继续阅读', en: 'Continue reading')
+                                ? context.l10n.tr(
+                                    '继续阅读',
+                                    en: 'Continue reading',
+                                  )
                                 : context.l10n.tr('开始阅读', en: 'Start reading'),
                           ),
                         );

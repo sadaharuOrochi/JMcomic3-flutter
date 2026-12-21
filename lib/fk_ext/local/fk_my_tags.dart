@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
 
 /// User-maintained tag list ("MY_TAG").
@@ -33,6 +34,9 @@ class FkMyTags {
     }
     return _loading ??= _restore();
   }
+
+  /// Whether the file has been read successfully at least once.
+  bool get loaded => _loaded;
 
   List<String> get all => List.unmodifiable(_tags);
 
@@ -76,18 +80,35 @@ class FkMyTags {
     _bump();
   }
 
+  /// Drops the in-memory copy and re-reads from the cache root.
+  Future<void> reload() async {
+    _tags.clear();
+    _loaded = false;
+    _loading = null;
+    _bump();
+    await init();
+  }
+
   Future<void> _restore() async {
+    var fileExisted = false;
     try {
       final root = await _root();
-      if (root != null) {
-        var file = File('$root/$_fileName');
-        if (!await file.exists()) {
-          final legacy = File('$root/my_tags.json');
-          if (await legacy.exists()) {
-            file = legacy;
-          }
+      if (root == null) {
+        _loading = null;
+        return;
+      }
+      var file = File('$root/$_fileName');
+      if (await file.exists()) {
+        fileExisted = true;
+      } else {
+        final legacy = File('$root/my_tags.json');
+        if (await legacy.exists()) {
+          file = legacy;
+          fileExisted = true;
         }
-        if (await file.exists()) {
+      }
+      if (fileExisted) {
+        try {
           final decoded = jsonDecode(await file.readAsString());
           if (decoded is List) {
             for (final item in decoded) {
@@ -96,7 +117,14 @@ class FkMyTags {
                 _tags.add(tag);
               }
             }
+          } else {
+            // Never overwrite a file we could not understand: keep it intact
+            // and surface the problem instead of silently losing the tags.
+            FkCacheAlerts.instance.report('标签文件格式异常，已保留原文件');
           }
+        } catch (e) {
+          debugPrient('FkMyTags decode failed: $e');
+          FkCacheAlerts.instance.report('标签文件读取失败，已保留原文件');
         }
       }
     } catch (e) {
@@ -105,8 +133,11 @@ class FkMyTags {
     _loaded = true;
     _loading = null;
     _bump();
-    // Create the file on first run so the storage location is verifiable.
-    await _persist();
+    if (!fileExisted) {
+      // Create the file on first run so the storage location is verifiable.
+      // An existing (possibly hand-recovered) file is never rewritten here.
+      await _persist();
+    }
   }
 
   Future<String?> _root() async {
@@ -124,13 +155,14 @@ class FkMyTags {
     try {
       final root = await _root();
       if (root == null) {
+        FkCacheAlerts.instance.report('标签保存失败：缓存目录不可写');
         return;
       }
-      await File(
-        '$root/$_fileName',
-      ).writeAsString(jsonEncode(_tags), flush: true);
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(_tags), flush: true);
     } catch (e) {
       debugPrient('FkMyTags save failed: $e');
+      FkCacheAlerts.instance.report('标签保存失败：缓存目录不可写');
     }
   }
 

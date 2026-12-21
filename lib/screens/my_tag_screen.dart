@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/fk_ext/local/fk_my_tags.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
@@ -13,6 +15,13 @@ class MyTagScreen extends StatefulWidget {
 }
 
 class _MyTagScreenState extends State<MyTagScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // Retry in case the startup read happened before the cache root was ready.
+    unawaited(FkMyTags.instance.init());
+  }
+
   Future<void> _add() async {
     final l10n = context.l10n;
     final value = await displayTextInputDialog(

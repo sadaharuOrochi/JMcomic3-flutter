@@ -1,6 +1,8 @@
 # 扩展代码说明 —— 离线优先 / 固化缓存 / FK 分支
 
-本文记录当前分支（包名 `com.fk.jmcomic3`，应用名 `JMcomic3 FK`）的缓存架构、交互约定和修改指引，供后续 AI/开发者继续修改。项目整体结构见根目录 `intro.md`；术语表与变更清单见 `README-FK.md`。
+在 VIVO 的 originOS7 / Android 17 上运行
+
+本文记录当前分支（包名 `act.fk.jmc`，应用名 `JMcomic3 FK`）的缓存架构、交互约定和修改指引，供后续 AI/开发者继续修改。项目整体结构见根目录 `intro.md`；术语表与变更清单见 `README-FK.md`。
 
 - 适用范围：浏览页、搜索页、详情页、阅读页、下载列表、个人中心、设置、应用锁。
 - 约束：
@@ -15,19 +17,22 @@
 
 | 术语 | 含义 | 入口 |
 | --- | --- | --- |
-| 主目录 / 缓存主目录 | 全部缓存的根。默认 Android `/storage/emulated/0/-/JMC`，Windows `d:/script/data/JMC`。设置里可选路径，**与下载目录解耦**。 | `configs/fk_cache_root.dart`、`fk_ext/list_cache/fk_list_disk.dart` |
+| 主目录 / 缓存主目录 | 全部缓存的根。默认 Android `/storage/emulated/0/Android/data/act.fk.jmc/-`（应用专属外部目录，无需 MANAGE），Windows `d:/script/data/JMC`。设置里可选路径，**与下载目录解耦**。 | `configs/fk_cache_root.dart`、`fk_ext/list_cache/fk_list_disk.dart` |
 | 下载目录 | 后端下载/导出/备份目录，由“下载目录”设置控制，不决定缓存位置。 | `configs/download_and_export_to.dart` |
 | 列表缓存 | 浏览/搜索/MY_TAG 的分页数据，按列表身份分文件保存。 | `fk_ext/list_cache/fk_list_cache.dart` |
-| 列表接口预加载 | 后台逐页调用 `comics` / `comic_search` 补齐分页；已缓存页不重抓。 | 同上 `_run` |
-| 更新检查 | 每次启动每个列表首次打开时，仅走网络拉第 1 页，比较旧缓存；有更新则提醒并向后补齐到与旧缓存重叠。 | 同上 `_checkListUpdates` |
-| 列表图片预加载 | 页数据到货后后台缓存 3x4 封面，带并发/重试/失败重试按钮。 | 同上 `_enqueueCovers/_pumpCovers` |
+| 列表接口预加载 | 只服务当前列表：逐页调用 `comics` / `comic_search` 补齐分页；已缓存页不重抓。进入新列表/详情会停止旧任务。 | `fk_ext/list_cache/fk_list_cache.dart` `_run` |
+| 更新检查 | 每次启动每个列表首次打开时，仅走网络拉第 1 页，比较旧缓存；有更新则提醒并向后补齐到与旧缓存重叠；新增条目的封面同时入队。 | 同上 `_checkListUpdates` |
+| 列表图片预加载 | 只处理当前列表：扫描全部已缓存条目的缺失 3x4 封面，加上新页/更新页封面，带并发/重试/失败重试/重新扫描。 | 同上 `scanListCovers/_enqueueCovers/_pumpCovers` |
+| 任务管理 | 列表页/详情页顶栏入口：查看预加载任务（数据/图片进度、重试）与空闲任务（收藏列表、需要/本次/失败、开始/暂停、进度条）。 | `fk_ext/tasks/fk_task_manager*.dart` |
+| 空闲任务 | 只预加载收藏的详情图片；没有预加载任务在执行或应用切后台时自动运行；每本收藏显示需要/本次加载/失败 + 绿/红进度条，支持开始、暂停；开始不改变列表顺序。 | `fk_ext/images/fk_idle_backfill.dart` |
+| 屏蔽 | 列表长按封面永久屏蔽，写入 `block.bin`；列表/浏览记录/详情缓存均过滤。 | `fk_ext/local/fk_block_list.dart` |
 | 接口缓存 / 数据缓存 | 只读数据接口 JSON 落盘缓存，分 `api_list` / `api_detail` / `api_other`。 | `fk_ext/data/fk_data_cache.dart` |
 | 固化缓存 | 不自动淘汰；会话内保持快照，后台刷新只写磁盘，下次启动生效（强制刷新例外）。 | 同上 `_refresh` |
 | 图片缓存 A | 统一图片缓存，存解码前字节，后缀 `.jmc`，带 `.nomedia`；`data/list` 列表封面、`data/detail` 页图、`data/avatar` 头像。 | `fk_ext/images/fk_image_cache.dart` |
 | 缓存列表 / 详情缓存 | 按漫画统计图片/详情缓存并批量删除；索引 `data/fkImageCacheIndex.bin`。 | `fk_ext/images/fk_image_cache_index.dart` |
 | 浏览记录 | 本地历史，打开详情即记录，阅读器更新页码；`view_log.bin`。 | `fk_ext/local/fk_view_log.dart` |
 | 本地收藏 | 游客收藏夹，`favorites.bin`。 | `fk_ext/local/fk_local_favorites.dart` |
-| MY_TAG | 自定义标签，首页排在最前，点击走搜索接口；`my_tags.bin`。 | `fk_ext/local/fk_my_tags.dart` |
+| MY_TAG | 自定义标签，默认插在系统分类前，位置可配；点击走搜索接口；`my_tags.bin`。 | `fk_ext/local/fk_my_tags.dart`、`configs/my_tag_insert_index.dart` |
 | 搜索历史 | 本地历史，离线可用；“板块”仍来自 `categories` 的 `blocks`。 | `fk_ext/search/fk_search_history.dart` |
 | 下载快照 / 顺序 | 下载列表先读快照，再后台刷新；顺序按首次入库时间倒序。 | `fk_ext/local/fk_download_cache.dart`、`fk_download_order.dart` |
 | 镜像 | 把后端下载目录里的图片复制进 A 的 `data/detail`（后端原文件保留）。 | `FkImageCache.mirrorDownloadedAlbums/mirrorChapterPages` |
@@ -52,6 +57,7 @@
     other/<sha1(key)>.jmc
     fkImageCacheIndex.bin
   favorites.bin
+  block.bin                  永久屏蔽的漫画 id（每行一个）
   my_tags.bin
   search_history.bin
   view_log.bin
@@ -61,8 +67,12 @@
 
 - 数据文件一律 `.bin`（内容 JSON），图片 `.jmc`。
 - 旧布局（`/JMC/<包名>/`、`/JMC/tmp`、`/JMC/images`、`.json/.jsonl`）启动时迁移；迁移只移动不删除。
-- 主目录不可写：先申请存储权限，仍失败才回退应用私有 `/JMC`。
-- 设置切换主目录：保存 `fkCacheRoot` 后调用 `FkListDisk.resetAll()`、`FkImageCache.resetRoot()`、`FkDataCache.resetRoot()`，立即生效；旧目录内容不迁移、不删除。
+- 主目录不可写：**不降级**，写入失败并在顶层 toast「缓存目录不可写」。收藏/浏览记录/标签/搜索历史/下载快照/列表/接口/图片缓存全部只写该主目录。
+- 目录解析失败不永久缓存：`FkListDisk`/`FkImageCache`/`FkDataCache` 在 root 为空时会在下一次读写操作自动重试（1s 节流）；权限恢复后无需重启即可继续。缓存读取本身不弹系统授权页（避免读操作长时间挂起）。
+- 权限监控：`fk_ext/fk_cache_root_monitor.dart` 每 30s 检查一次主目录可写性，并额外在应用回前台时检查；缺失权限时 toast 提示，但**启动时不再自动打开系统页**。权限状态通过 `revision` 通知列表；恢复或切换根后列表分页器自动重试，不再停留在 “Error, tap to retry”。
+- 导航栏授权按钮：缓存主目录不可写时，浏览/搜索/详情顶栏显示 `FkCachePermissionButton`。点击先请求“所有文件访问”，再打开原生 SAF 目录选择器（`ACTION_OPEN_DOCUMENT_TREE` + `EXTRA_INITIAL_URI`，定位到当前缓存根）重新授权；探针确认可写后才保存并 `reconfigure`。
+- 设置切换主目录：选择后先用 `probeFkCacheRoot` 真实写入探测；不可写则**不保存、不提示成功**，并引导打开应用设置。可写才保存 `fkCacheRoot`，再 `FkCacheRootMonitor.reconfigure()` 重置 `FkListDisk`/`FkImageCache`/`FkDataCache`、重载本地数据并通知列表重试。旧目录内容不迁移、不删除。
+- Android 选目录走原生 SAF（`androidPickDirectory`）：返回 tree URI 前 `takePersistableUriPermission`，再 `androidDirectoryPath` 解析为文件路径；插件 `file_picker` 仅作为异常回退。仍需 `MANAGE_EXTERNAL_STORAGE` 才能用普通文件 API 直接读写共享存储。
 
 ---
 
@@ -71,7 +81,10 @@
 | 文件 | 职责 |
 | --- | --- |
 | `fk_flags.dart` | `fkGuestOnly = true`，游客模式开关。 |
-| `fk_storage.dart` | Android 存储权限申请。 |
+| `fk_cache_alerts.dart` | 缓存写入失败的错误广播（顶层 toast）。 |
+| `fk_cache_root_monitor.dart` | 定时/回前台检查缓存主目录权限；`revision` 通知列表自动重试；`reconfigure` 切换根后重载存储。 |
+| `fk_cache_root_access.dart` | 缓存根真实写入探针（`probeFkCacheRoot`），区分 SAF 授权与 `dart:io` 可写。 |
+| `fk_storage.dart` | Android 存储权限申请（含“所有文件访问”）。 |
 | `fk_migrate.dart` | 旧布局 / 旧下载根 / home 回退目录迁移。 |
 | `list_cache/fk_list_identity.dart` | 列表身份（browse/search + slug/query + sort）、key、文件名、label。 |
 | `list_cache/fk_list_entry.dart` | `rank + ComicSimple json`。 |
@@ -79,13 +92,19 @@
 | `list_cache/fk_list_policy.dart` | 常量、`FkPreloadState`（含请求开始时间/当前请求页）、`FkRequestLogEntry`。 |
 | `list_cache/fk_list_disk.dart` | `lists/<md5>.bin` 读写、旧文件兼容、`fileSize`、主目录解析。 |
 | `list_cache/fk_list_store.dart` | 槽位、段合并、`readRange`、`cachedPages`、`pages`、索引持久化。 |
-| `list_cache/fk_list_cache.dart` | 唯一入口：`page/ensurePreload/continuePreload/invalidate/clearAll`；更新检查、封面预取、状态。 |
+| `list_cache/fk_list_cache.dart` | 唯一入口：`page/ensurePreload/retryPreload/continuePreload/invalidate/clearAll`；当前列表的更新检查、数据预加载、缺失/新增封面预加载与统计；切换列表 `startForeground/stopForeground`。 |
 | `list_cache/fk_list_debug.dart` | 🐞 调试弹窗（控制/状态/数据）。 |
-| `list_cache/fk_list_debug_button.dart` | 显示当前页码 + 预加载旋转边框。 |
+| `list_cache/fk_list_debug_button.dart` | 显示当前页码 + 预加载旋转边框；列表页入口已移到顶部导航栏。 |
+| `tasks/fk_task_manager.dart` | 预加载任务协调：列表/详情互斥、详情章节图片预加载、详情数据/图片进度与失败重试。 |
+| `tasks/fk_task_manager_dialog.dart` | 任务管理弹窗：预加载任务进度/重试 + 空闲任务收藏列表/开始暂停/优先执行。 |
+| `tasks/fk_task_manager_button.dart` | 列表页/详情页顶栏任务管理图标（运行中显示圆点）。 |
 | `data/fk_data_cache.dart` | 接口缓存（`api_*`）、会话快照、前缀删除、统计。 |
 | `images/fk_image_cache.dart` | A 缓存、分目录、`.nomedia`、下载镜像、失败重试。 |
+| `images/fk_image_activity.dart` | 前台页图/详情图下载计数，供空闲任务判断“是否空闲”。 |
+| `images/fk_idle_backfill.dart` | 空闲任务：只补收藏的详情图片；没有预加载任务或切后台时运行，支持暂停/开始/优先、逐收藏统计。 |
 | `images/fk_image_cache_index.dart` | 按漫画缓存索引与批量删除。 |
 | `local/fk_local_favorites.dart` | 本地收藏文件夹/条目。 |
+| `local/fk_block_list.dart` | 永久屏蔽列表（`block.bin`，每行一个 id），过滤列表/浏览记录/详情缓存。 |
 | `local/fk_my_tags.dart` | MY_TAG。 |
 | `local/fk_view_log.dart` | 本地浏览记录。 |
 | `local/fk_download_cache.dart` | 下载列表快照。 |
@@ -94,14 +113,21 @@
 
 关键 UI/配置：
 
+- `screens/app_screen.dart`：主框架；系统返回键不退出应用（非首页 Tab 先回首页，首页只提示），子页面返回键正常返回。
 - `screens/browser_screen.dart`：首页，MY_TAG 优先、排序固定最新。
 - `screens/comic_search_screen.dart`：搜索，排序固定最新。
 - `screens/comic_info_screen.dart`：统一详情页（搜索/下载记录共用）。
+- `screens/detail_image_viewer_screen.dart`：详情图片全屏查看（与详情页同键取图）。
 - `screens/components/comic_pager.dart`：流式分页器、跳页、连续补页、顶部状态两行。
 - `screens/components/comic_detail_header.dart`：标签全展开、简介限高+展开。
+- 列表收藏标记：网格模式封面右上角红色书签；信息模式卡片标题下红色「已收藏」；收藏变化即时刷新。**收藏列表**例外：网格右上角改为显示图片数量（`19P`/`--P`），信息模式改为图片数量行；数量来自空闲任务扫描到的总页数，下载元数据可作为回退。
 - `screens/cache_management_screen.dart`：缓存管理三标签页。
-- `screens/preload_settings_screen.dart`：设置（缓存目录/应用锁/预加载/图片大小）。
+- `screens/preload_settings_screen.dart`：设置（缓存目录/应用锁/预加载/图片大小）；切目录先写入探测，失败不保存。
+- `screens/components/fk_cache_permission_button.dart`：缓存目录不可写时的导航栏授权按钮；系统权限 + 原生 SAF 当前目录授权。
 - `screens/components/app_lock_gate.dart`：应用锁遮罩。
+- `configs/fk_preload_settings.dart`：列表预加载页数、成功间隔、失败重试间隔、图片并发/重试。
+- `configs/detail_image_columns.dart`：详情图片模式（大/中/小）、中图/小图每行数量。
+- `configs/my_tag_insert_index.dart`：MY_TAG 插入到第几个系统分类之前。
 
 ---
 
@@ -114,14 +140,17 @@ Browser/Search ComicPager
   → FkListCache.page(identity, page)
      ├─ 命中：readRange → InnerComicPage(sourceTag 缓存/预加载)
      └─ 未命中：ensurePreload(fromPage: page) → _waitForPage
-          _run：从 fromPage 或第一个缺失页开始，逐页 _fetchPage（10s 间隔可配）
+          _run：从 fromPage 或第一个缺失页开始，逐页 _fetchPage
+                （成功间隔 fkPreloadIntervalSeconds 默认 10s，失败重试 fkPreloadRetryIntervalSeconds 默认 3s）
               → store.ingest → 封面预取 → 睡眠
 ```
 
-- 已缓存页不再重抓；全部缓存时 `_run` 直接结束。
+- 已缓存页不再重抓；全部缓存时 `_run` 直接结束（但会把窗口内缓存页的封面补入队列）。
+- 主目录未授权时：列表页**不读盘、不预加载、不写盘**，显示错误卡片；顶栏出现授权按钮。授权/切换目录成功后 `FkCacheRootMonitor.revision` 触发分页器自动重载第 1 页，无需重启或手动重试。这样避免把已有列表缓存误判为空后从第 1 页重抓并覆盖。
 - 滚动到新页时 `page()` 把请求页传给引擎，突破“只预加载 20 页”的限制。
 - “继续预加载”从连续已缓存页之后开始。
 - 跳页：目标页不在列表则加载并按页码排序插入；跳转期间暂停自动补页；滚动时优先补“当前可见页+1”的空缺页。
+- 调试弹窗“刷新列表”：**不清缓存**，只让分页器丢弃当前已显示的图片块，再用现有缓存重新加载第 1 页；无确认弹窗。
 
 ### 4.2 更新检查
 
@@ -130,12 +159,22 @@ Browser/Search ComicPager
 - 无差异：记录 `noUpdate`；有差异：toast「列表有更新，正在补齐缓存…」，从第 1 页继续拉取并写入缓存，直到出现旧缓存首条 ID，再 toast「列表更新已补齐到原缓存」。
 - 状态在 `FkUpdateCheckState`：阶段、起止时间、已补页数、是否更新、错误。
 
-### 4.3 列表封面预取
+### 4.3 列表封面预取（当前列表）
 
-- 每页 ingest 后把 3x4 封面加入队列，按“图片预加载并发数”消费；失败按“重试次数”重试，最终失败计入失败集合。
-- 调试弹窗“状态”显示成功/失败/进行中/待处理/总数/当前页，并可一键把失败项重新入队头部。
+- 进入列表即调用 `FkListCache.startForeground(identity)`：取消其他列表的页任务与封面队列，扫描当前列表最多 3000 条已缓存条目，只把缺失的 3x4 封面入队。
+- 每页 ingest（数据预加载/更新检查补齐）后把该页封面加入队列；`page()` 每次返回可视页时也补齐该页未缓存的封面；已屏蔽条目不入队。
+- 按“图片预加载并发数”消费；失败按“重试次数”重试，最终失败计入当前列表的失败集合。切换列表时正在下载的封面会自然结束，但不会再取旧列表的新任务。
+- 任务管理弹窗显示当前列表的：条目数、已缓存、缺失、本次新增、失败、待处理、进行中、是否扫描中；提供“重试失败图片”和“重新扫描缺失”。
+- 调试弹窗“状态”保留同样的当前列表图片统计与重试入口。
 
-### 4.4 顶部状态区
+### 4.3.1 任务管理（预加载 / 空闲）
+
+- 预加载任务同一时间只有一个：当前列表或当前详情。进入新列表 `startListTask`、进入详情 `enterDetailTask`、切章节 `prepareDetailChapter` 都会停止旧任务。
+- 列表预加载包含：更新检查、分页数据、当前列表缺失封面、新页/更新页封面。详情预加载包含：章节数据状态 + 该章节全部图片。
+- 详情图片预加载由 `FkTaskManager` 串行执行：先扫描 cache A/本地下载文件，只下载缺失图片；失败可重试。详情网格和查看器只读缓存/本地文件，**不会自动下载**。
+- 空闲任务只处理收藏的详情图片。自动条件：没有预加载任务在执行，或应用在后台；前台有预加载/前台图片下载时等待。
+- 空闲任务弹窗：每行标题前是 3x4 封面缩略图和 `[19P]` 总图片数（未知时 `[--P]`），随后是标题、总数/需要/本次/失败统计，以及按总图片数为长度的进度条（已缓存绿色、失败红色、剩余灰色）；点击文字进入对应详情页。全局“开始/暂停”；每行“开始”立即执行该收藏但**不改变列表顺序**。失败/中途让出后再次处理会重新统计剩余缺失。
+- 列表页/详情页顶栏任务管理图标：运行中显示小圆点；列表页调试按钮也移到顶栏，尺寸与其他图标一致。
 
 - “已加载 x/y 页 · 已加载 x/y 项”右侧有展开/收起按钮，状态持久化 `fkPagerStatusExpanded`，所有流式列表生效。
 - 展开后两行：
@@ -163,8 +202,14 @@ Browser/Search ComicPager
 - 标签全部展开；简介 3 行 + 展开。
 - 无评论/推荐 Tab；移除旧章节列表块。
 - 多章节显示横向章节选择，下方显示所选章节图片网格；下载过的章节优先本地文件。
-- 底部：图片大小切换（大1/中3/小5，配置 `fkDetailImageColumns`）、开始/继续阅读、预加载状态（剩余/失败重试/总数）。
-- 进入详情即预加载所选章节全部图片；切章/离开取消。
+- 点击网格图片进入 `DetailImageViewerScreen` 全屏查看：`SafeArea + PageView + InteractiveViewer`，`SizedBox.expand + BoxFit.contain` 按比例占满可视区域，避开系统导航栏；左右翻页、双指缩放（放大后可平移），按详情页同键（章节 id + 图片名 + 本地路径）取图。
+- 大图模式（每行 1 张）：按图片真实宽高比满宽显示，`BoxFit.contain` 不裁切；通过 `onTrueSize` 记录尺寸。
+- **详情页图片只能由预加载任务下载**：`JMPageImage(cacheOnly: true)` 与查看器只查 cache A / 本地下载文件；缺失时显示“等待预加载”占位，任务进度变化后自动重试查缓存。禁止网格/查看器自行请求图片接口。
+- 进入详情由 `FkTaskManager.enterDetailTask` 接管；章节数据到货后调用 `updateDetailChapter`，先统计已缓存，再串行下载剩余图片并写入 A `data/detail/<章节id>/<sha>.jmc`。切章/离开详情会取消旧任务。
+- 底部：图片大小切换（大1 / 中图每行数 / 小图每行数）、开始/继续阅读、预加载状态（剩余/失败重试/已缓存数），数据来自任务管理器。
+- 顶栏任务管理图标可查看详情数据/图片进度并重试失败图片。
+- 收藏按钮不再等待 album 接口：本地 guest 收藏可直接用 `simple`/最小 payload 写入，album 返回后再补全元数据。
+- 阅读器批量预加载也使用章节 id（与详情页一致），避免写入错误的 A 缓存键；阅读器不受详情页“禁止自动下载”限制。
 
 ### 4.8 阅读页
 
@@ -180,8 +225,10 @@ Browser/Search ComicPager
 ### 4.10 本地数据
 
 - 收藏、浏览记录：变更立即落盘，无防抖。
+- 屏蔽：列表长按封面 → 确认 → 写入 `block.bin`（每行一个 id），立即从当前列表移除；之后列表 `FkListCache.page`、浏览记录 `FkViewLog.all`、详情缓存 `FkImageCacheIndex.buildList` 都过滤该 id，应用内不提供屏蔽管理入口。
+- 初始化自愈：收藏通过 `methods.favorites` 开页时 `await init()`；浏览记录页打开即 `init()` 并显示加载态（避免依赖启动时那一次读取）；标签在首页/标签管理打开时重试 `init()`；权限监控在根可写时自动 reload 尚未加载的 store。`my_tags.bin` 读取失败只提示、不覆盖原文件。
 - 搜索历史：本地优先展示，后台合并后端历史；长按单条删除。
-- MY_TAG：首页优先排列，点击走 `comic_search`；标签管理可增删改。
+- MY_TAG：默认在系统分类前；`fkMyTagInsertIndex` 可指定插在第几个系统分类之前（0=第一个前，1=第二个前），点击走 `comic_search`；标签管理可增删改。
 - 启动迁移会从旧下载根 / home 回退根恢复这些文件。
 
 ### 4.11 应用锁
@@ -194,7 +241,7 @@ Browser/Search ComicPager
 ### 4.12 缓存管理
 
 - 个人中心“缓存管理”三页签：
-  - 列表缓存：只显示搜索缓存（排除 MY_TAG），默认整行进入搜索页；“清理”进入多选；
+  - 列表缓存：显示全部搜索列表缓存（含 MY_TAG 同名的搜索），打开时补齐落盘条目数，默认整行进入搜索页；“清理”进入多选；
   - 详情缓存：按漫画显示，默认整行进入详情页；“清理”多选删除；
   - 其他缓存：首页分类/MY_TAG 列表 + 其他接口缓存，可多选删除。
 
@@ -210,20 +257,26 @@ Browser/Search ComicPager
 | 后台锁定间隔（秒） | `fkLockBackgroundSeconds` | 60 |
 | 列表预加载页数 | `fkPreloadPages` | 20 |
 | 接口预加载间隔（秒） | `fkPreloadIntervalSeconds` | 10 |
+| 失败重试间隔（秒） | `fkPreloadRetryIntervalSeconds` | 3 |
 | 图片预加载并发 | `fkPreloadImageConcurrency` | 4 |
 | 图片预加载重试 | `fkPreloadImageRetries` | 1 |
-| 详情图片大小 | `fkDetailImageColumns` | 3 |
+| 详情图片模式 | `fkDetailImageMode`（0大/1中/2小） | 1 |
+| 详情中图每行数量 | `fkDetailMediumColumns` | 3 |
+| 详情小图每行数量 | `fkDetailSmallColumns` | 5 |
 | 顶部状态展开 | `fkPagerStatusExpanded` | true |
+| 自定义标签插入位置 | `fkMyTagInsertIndex` | 0（0=第一个系统分类前，1=第二个前） |
 
-数字项均为手动输入（范围校验）。
+数字项均为手动输入（范围校验）。设置页按“存储 / 应用锁 / 列表预加载 / 图片 / 首页标签”分组显示。
 
 ---
 
-## 6. 调试弹窗（🐞）
+## 6. 调试弹窗（🐞）与任务管理
 
-- 控制：缓存页方框跳页；清空本列表缓存；继续预加载。
-- 状态：列表信息、段、预加载、列表图片预加载（含失败重试按钮）、存储、最近请求。
+- 入口：列表页（浏览/搜索）顶部导航栏的页码圆环；详情页顶栏是任务管理图标。调试弹窗不再放在分类栏。
+- 控制：缓存页方框跳页；三个紧凑按钮同一行「清除缓存 / 刷新列表 / 继续预加载」。刷新列表**不清缓存**，只清空当前显示块并用缓存重载第 1 页，无确认弹窗。页码方框中只要该页有已收藏作品就整格红色高亮。
+- 状态：列表信息、段、预加载、当前列表图片（缺失/已缓存/本次新增/失败/进行中/待处理 + 重试/重新扫描）、空闲任务（收藏完成数、本次图片、失败、耗时、等待原因）、存储、最近请求。
 - 数据：接口缓存概况（无清空按钮）。
+- 任务管理弹窗：预加载任务（列表数据/图片或详情数据/图片的进度和重试）与空闲任务（收藏列表、需要/本次/失败、绿/红进度条、开始/暂停、点击文字进详情）。
 
 ---
 
@@ -233,8 +286,12 @@ Browser/Search ComicPager
 - 后端下载目录仍保留原图；`.jm.zip` 前端不解压（格式由 Rust 私有后端定义）。
 - 纯在线漫画的“图片总数”在缓存管理中未知时只显示已缓存数量。
 - 游客模式不支持登录/评论发布/Pro 服务；评论与推荐在详情页已移除。
-- 更新检查已全局禁用，关于页不再显示更新入口。
-- 缓存固化：不会自动清理，长期使用需手动清理。
+- 应用版本更新检查已全局禁用，关于页不再显示更新入口（列表“更新检查”仍正常工作）。
+- 缓存固化：不会自动清理，长期使用需手动清理。屏蔽 `block.bin` 也没有应用内管理入口，需要手动编辑文件删除 id。
+- SAF 持久授权只保证 `content://` tree URI 可用；应用实际用 `dart:io` 访问文件路径，仍依赖 `MANAGE_EXTERNAL_STORAGE`。vivo 等系统回收该权限时，权限监控会 toast、顶栏出现授权按钮，普通文件读写仍会失败；设置里选择目录会用真实写入探针拦截不可写路径，不再误报“缓存目录已更新”。
+- 预加载任务只覆盖当前列表/当前详情：离开列表或详情立即停止旧任务；其他列表不会再被后台补封面（之前空闲任务的全列表封面补全已移除）。
+- 空闲任务只补收藏的详情图片，且没有生命周期暂停：应用切后台后只要进程还活着就继续；系统杀死进程后停止，下次启动重新扫描（已有图片会跳过）。
+- 空闲任务统计的“本次加载”在收藏被中断后重新处理时会从本轮重新计数；已下载图片不会重复下载。
 
 ---
 
@@ -255,4 +312,4 @@ flutter analyze --no-pub --no-fatal-infos lib
 
 - Windows：`dist/windows-local/jmcomic3.exe`
 - Android：`build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`，常用副本 `dist/android-local/JMcomic3FK-arm64-v8a-release.apk`
-- 包名 `com.fk.jmcomic3`，签名材料 `android/jmcomic3-fk-release.jks` + `android/key.properties`（自行备份，勿提交）。
+- 包名 `act.fk.jmc`（Kotlin namespace 仍是 `com.jmcomic3.yee`），签名材料 `android/jmcomic3-fk-release.jks` + `android/key.properties`（自行备份，勿提交）。

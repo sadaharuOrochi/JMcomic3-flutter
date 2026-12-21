@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/fk_data_cache.dart';
+import '../images/fk_idle_backfill.dart';
+import '../local/fk_local_favorites.dart';
 import 'fk_list_cache.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_store.dart';
@@ -15,21 +17,29 @@ Future<void> showFkListCacheDebug(
   BuildContext context,
   FkListIdentity identity, {
   void Function(int page)? onPickPage,
+  void Function()? onRefreshList,
 }) async {
+  await FkLocalFavorites.instance.init();
   await showDialog<void>(
     context: context,
     builder: (_) => _FkListCacheDebugDialog(
       identity: identity,
       onPickPage: onPickPage,
+      onRefreshList: onRefreshList,
     ),
   );
 }
 
 class _FkListCacheDebugDialog extends StatefulWidget {
-  const _FkListCacheDebugDialog({required this.identity, this.onPickPage});
+  const _FkListCacheDebugDialog({
+    required this.identity,
+    this.onPickPage,
+    this.onRefreshList,
+  });
 
   final FkListIdentity identity;
   final void Function(int page)? onPickPage;
+  final void Function()? onRefreshList;
 
   @override
   State<_FkListCacheDebugDialog> createState() =>
@@ -138,29 +148,69 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
 
   Widget _actions(BuildContext context) {
     final cache = FkListCache.instance;
+    final compact = TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      minimumSize: const Size(0, 34),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontSize: 13),
+    );
+    final filled = FilledButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      minimumSize: const Size(0, 34),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontSize: 13),
+    );
+    final tonal = FilledButton.styleFrom(
+      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
+      foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      minimumSize: const Size(0, 34),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.compact,
+      textStyle: const TextStyle(fontSize: 13),
+    );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-      child: Wrap(
-        alignment: WrapAlignment.end,
-        spacing: 8,
-        runSpacing: 4,
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+      child: Row(
         children: [
-          TextButton(
-            onPressed: () async {
-              final confirmed = await _confirmClearCache(context);
-              if (!confirmed) {
-                return;
-              }
-              await cache.invalidate(widget.identity);
-              if (context.mounted) {
-                Navigator.of(context).pop();
-              }
-            },
-            child: const Text('清除本列表缓存'),
+          Flexible(
+            child: TextButton(
+              style: compact,
+              onPressed: () async {
+                final confirmed = await _confirmClearCache(context);
+                if (!confirmed) {
+                  return;
+                }
+                await cache.invalidate(widget.identity);
+                if (context.mounted) {
+                  Navigator.of(context).pop();
+                }
+              },
+              child: const Text('清除缓存', overflow: TextOverflow.ellipsis),
+            ),
           ),
-          FilledButton(
-            onPressed: () => cache.continuePreload(widget.identity),
-            child: const Text('继续预加载'),
+          const SizedBox(width: 4),
+          Flexible(
+            child: FilledButton(
+              style: tonal,
+              onPressed: () {
+                // Refresh is cache-safe: never delete cached data. Drop only the
+                // visible blocks, then reload page 1 from the existing cache.
+                widget.onRefreshList?.call();
+                Navigator.of(context).pop();
+              },
+              child: const Text('刷新列表', overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: FilledButton(
+              style: filled,
+              onPressed: () => cache.continuePreload(widget.identity),
+              child: const Text('继续预加载', overflow: TextOverflow.ellipsis),
+            ),
           ),
         ],
       ),
@@ -179,11 +229,30 @@ class _ControlTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final cache = FkListCache.instance;
     final theme = Theme.of(context);
-    return ValueListenableBuilder<int>(
-      valueListenable: cache.revision,
-      builder: (context, _, _) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        cache.revision,
+        FkLocalFavorites.instance.revision,
+      ]),
+      builder: (context, _) {
         final pages = cache.cachedPages(identity);
         final picked = cache.controlPage(identity);
+        final slot = cache.store.peek(identity);
+        final favoritePages = <int>{};
+        if (slot != null && slot.pageSize > 0) {
+          for (final page in pages) {
+            final entries = cache.store.readRange(
+              slot,
+              (page - 1) * slot.pageSize,
+              slot.pageSize,
+            );
+            if (entries.any(
+              (entry) => FkLocalFavorites.instance.isFavorite(entry.id),
+            )) {
+              favoritePages.add(page);
+            }
+          }
+        }
         return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: Column(
@@ -206,22 +275,17 @@ class _ControlTab extends StatelessWidget {
                         context,
                         page,
                         selected: page == picked,
+                        hasFavorite: favoritePages.contains(page),
                       ),
                   ],
                 ),
               if (picked != null) ...[
                 const SizedBox(height: 14),
-                Text(
-                  '上次点击：第 $picked 页',
-                  style: theme.textTheme.bodySmall,
-                ),
+                Text('上次点击：第 $picked 页', style: theme.textTheme.bodySmall),
               ],
               if (onPickPage == null) ...[
                 const SizedBox(height: 8),
-                Text(
-                  '当前页面尚未连接分页器，点击只记录页码。',
-                  style: theme.textTheme.labelSmall,
-                ),
+                Text('当前页面尚未连接分页器，点击只记录页码。', style: theme.textTheme.labelSmall),
               ],
             ],
           ),
@@ -230,21 +294,36 @@ class _ControlTab extends StatelessWidget {
     );
   }
 
-  Widget _pageSquare(BuildContext context, int page, {required bool selected}) {
+  Widget _pageSquare(
+    BuildContext context,
+    int page, {
+    required bool selected,
+    required bool hasFavorite,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final background = selected
+    final background = hasFavorite
+        ? Colors.red
+        : selected
         ? scheme.primary
         : scheme.surfaceContainerHighest;
-    final foreground = selected ? scheme.onPrimary : scheme.onSurfaceVariant;
+    final foreground = hasFavorite
+        ? Colors.white
+        : selected
+        ? scheme.onPrimary
+        : scheme.onSurfaceVariant;
     final pick = onPickPage;
     return Material(
       color: background,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(6),
         side: BorderSide(
-          color: selected ? scheme.primary : scheme.outlineVariant,
-          width: selected ? 1.4 : .6,
+          color: hasFavorite
+              ? Colors.red
+              : selected
+              ? scheme.primary
+              : scheme.outlineVariant,
+          width: hasFavorite || selected ? 1.4 : .6,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -285,9 +364,12 @@ class _StatusTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cache = FkListCache.instance;
-    return ValueListenableBuilder<int>(
-      valueListenable: cache.revision,
-      builder: (context, _, _) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        cache.revision,
+        FkIdleBackfill.instance.revision,
+      ]),
+      builder: (context, _) {
         final slot = cache.store.peek(identity);
         return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -308,26 +390,58 @@ class _StatusTab extends StatelessWidget {
         Text('暂无缓存数据', style: theme.textTheme.bodyMedium),
         const SizedBox(height: 8),
         _kv(context, '落盘目录', disk.rootLabel),
-        _kv(
-          context,
-          '目录状态',
-          disk.degraded ? '已降级（主路径不可写）' : '正常',
-        ),
+        _kv(context, '目录状态', disk.degraded ? '已降级（主路径不可写）' : '正常'),
         if (disk.resolveError.isNotEmpty)
           _kv(context, '目录错误', disk.resolveError),
         const SizedBox(height: 8),
-        Text(
-          '打开列表页即会触发预加载。',
-          style: theme.textTheme.bodySmall,
-        ),
+        Text('打开列表页即会触发预加载。', style: theme.textTheme.bodySmall),
+        const SizedBox(height: 12),
+        _idleBackfillSection(context),
       ],
     );
+  }
+
+  Widget _idleBackfillSection(BuildContext context) {
+    final stats = FkIdleBackfill.instance.stats;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _section(context, '空闲任务（收藏详情图片）'),
+        _kv(context, '状态', stats.stateLabel),
+        if (stats.waitReason.isNotEmpty) _kv(context, '等待原因', stats.waitReason),
+        _kv(
+          context,
+          '收藏',
+          '${stats.favoritesDone} / ${stats.favoritesTotal} 本',
+        ),
+        _kv(
+          context,
+          '本次图片',
+          '成功 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
+        ),
+        _kv(context, '耗时', _idleElapsed(stats.elapsed)),
+        if (stats.note.isNotEmpty) _kv(context, '备注', stats.note),
+      ],
+    );
+  }
+
+  String _idleElapsed(Duration duration) {
+    final seconds = duration.inSeconds;
+    if (seconds < 60) {
+      return '${seconds}s';
+    }
+    final minutes = seconds ~/ 60;
+    final rest = seconds % 60;
+    if (minutes < 60) {
+      return '${minutes}m ${rest}s';
+    }
+    return '${minutes ~/ 60}h ${minutes % 60}m';
   }
 
   Widget _body(BuildContext context, FkSlot slot) {
     final disk = FkListCache.instance.store.disk;
     final preload = slot.preload;
-    final cover = FkListCache.instance.coverPrefetchStats;
+    final cover = FkListCache.instance.listCoverStats(identity);
     final segments = slot.segmentRanges();
     final pages = FkListCache.instance.cachedPages(identity);
     return Column(
@@ -339,11 +453,7 @@ class _StatusTab extends StatelessWidget {
         _kv(context, '总条数', '${slot.total}'),
         _kv(context, '缓存条数', '${slot.entryCount}'),
         _kv(context, '命中 / 未命中', '${slot.hits} / ${slot.misses}'),
-        _kv(
-          context,
-          '可服务页',
-          pages.isEmpty ? '（无）' : pages.join('、'),
-        ),
+        _kv(context, '可服务页', pages.isEmpty ? '（无）' : pages.join('、')),
         const SizedBox(height: 12),
         _section(context, '段'),
         if (segments.isEmpty)
@@ -373,31 +483,39 @@ class _StatusTab extends StatelessWidget {
           _kv(context, '停止原因', preload.stopReason),
         const SizedBox(height: 12),
         _section(context, '列表图片预加载'),
-        _kv(
-          context,
-          '成功 / 失败',
-          '${cover.success} / ${cover.failed}',
-        ),
+        _kv(context, '缺失 / 已缓存', '${cover.missing} / ${cover.cachedFound}'),
+        _kv(context, '本次新增 / 失败', '${cover.loaded} / ${cover.failed}'),
         _kv(
           context,
           '进行中 / 待处理',
-          '${cover.active} / ${cover.pending}',
+          '${cover.active} / ${cover.pending}'
+              '${cover.scanning ? ' · 扫描中' : ''}',
         ),
-        _kv(
-          context,
-          '总数 / 当前页',
-          '${cover.total} · ${cover.page > 0 ? '第 ${cover.page} 页' : '—'}',
-        ),
+        _kv(context, '列表条目', '${cover.totalEntries}'),
         Align(
           alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: cover.failed > 0
-                ? () => FkListCache.instance.retryFailedCoverPrefetch()
-                : null,
-            icon: const Icon(Icons.replay, size: 18),
-            label: Text('重试失败图片（${cover.failed}）'),
+          child: Wrap(
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: cover.failed > 0
+                    ? () => FkListCache.instance.retryFailedCoverPrefetch(
+                        identity: identity,
+                      )
+                    : null,
+                icon: const Icon(Icons.replay, size: 18),
+                label: Text('重试失败图片（${cover.failed}）'),
+              ),
+              TextButton.icon(
+                onPressed: () => FkListCache.instance.scanListCovers(identity),
+                icon: const Icon(Icons.search, size: 18),
+                label: const Text('重新扫描缺失'),
+              ),
+            ],
           ),
         ),
+        const SizedBox(height: 12),
+        _idleBackfillSection(context),
         const SizedBox(height: 12),
         _section(context, '存储'),
         _kv(context, '落盘目录', disk.rootLabel),
@@ -424,9 +542,8 @@ class _StatusTab extends StatelessWidget {
     padding: const EdgeInsets.only(bottom: 6),
     child: Text(
       title,
-      style: Theme.of(
-        context,
-      ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+      style: Theme.of(context).textTheme.labelLarge
+          ?.copyWith(fontWeight: FontWeight.w600),
     ),
   );
 
@@ -468,10 +585,7 @@ class _DataTab extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                '数据接口：先展示缓存，过期后在后台异步刷新。',
-                style: theme.textTheme.bodySmall,
-              ),
+              Text('数据接口：先展示缓存，过期后在后台异步刷新。', style: theme.textTheme.bodySmall),
               const SizedBox(height: 10),
               Text(
                 '已记录 ${stats.length} 个接口',

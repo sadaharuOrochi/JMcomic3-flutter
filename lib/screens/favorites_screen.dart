@@ -130,6 +130,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
               ? const Center(child: CircularProgressIndicator())
               : ComicPager(
                   key: Key("FAVOUR:$_folderId:$_sort"),
+                  showImageCount: true,
                   onPage: (int page) async {
                     final response = await methods.favorites(
                       _folderId,

@@ -14,6 +14,7 @@ import '../configs/daily_sign.dart';
 import '../configs/is_pro.dart';
 import '../configs/theme.dart';
 import 'components/badge.dart';
+import 'components/fk_cache_permission_button.dart';
 import 'downloads_screen.dart';
 import 'favorites_screen.dart';
 import 'cache_management_screen.dart';
@@ -60,13 +61,14 @@ class _UserScreenState extends State<UserScreen>
     return Scaffold(
       appBar: AppBar(
         title: Text(context.l10n.profile),
-        actions: MediaQuery.sizeOf(context).width < 600
-            ? [
-                _buildProIcon(),
-                _buildSettingsIcon(),
-                if (normalPlatform) _buildAboutIcon(),
-              ]
-            : null,
+        actions: [
+          const FkCachePermissionButton(),
+          if (MediaQuery.sizeOf(context).width < 600) ...[
+            _buildProIcon(),
+            _buildSettingsIcon(),
+            if (normalPlatform) _buildAboutIcon(),
+          ],
+        ],
       ),
       body: SafeArea(
         child: LayoutBuilder(

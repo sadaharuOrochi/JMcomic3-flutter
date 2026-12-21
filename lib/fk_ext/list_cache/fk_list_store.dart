@@ -58,8 +58,7 @@ class FkSlot {
   bool get isEmpty => segments.isEmpty;
 
   /// Origin of [page]; unknown pages are treated as freshly preloaded.
-  FkPageOrigin originOf(int page) =>
-      pageOrigins[page] ?? FkPageOrigin.preload;
+  FkPageOrigin originOf(int page) => pageOrigins[page] ?? FkPageOrigin.preload;
 
   /// Every cached entry in rank order, used when persisting.
   List<FkListEntry> flatEntries() => [
@@ -145,11 +144,8 @@ class FkListStore {
             ..redirectAid = redirectAid > 0 ? redirectAid : null
             ..controlPage = controlPage > 0 ? controlPage : null
             ..updatedAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']))
-            ..createdAt = DateTime.fromMillisecondsSinceEpoch(
-              _int(item['u']),
-            );
+            ..createdAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']));
         }
-        _expireOldSlots();
       }
     } catch (e) {
       debugPrient('FkListStore index restore failed: $e');
@@ -157,15 +153,6 @@ class FkListStore {
     _initialized = true;
     _initializing = null;
     _notify();
-  }
-
-  void _expireOldSlots() {
-    final now = DateTime.now();
-    _slots.removeWhere(
-      (_, slot) =>
-          slot.updatedAt.millisecondsSinceEpoch > 0 &&
-          now.difference(slot.updatedAt) > fkSlotTtl,
-    );
   }
 
   /// Slot for [identity], created on demand. Does not touch the disk.
@@ -256,7 +243,12 @@ class FkListStore {
       debugPrient('FkListStore load failed for ${slot.identity.key}: $e');
     } finally {
       slot.loading = false;
-      slot.loaded = true;
+      // A missing root means the payload was never readable; keep the slot
+      // unloaded so the next attempt (after the permission is granted) reads
+      // the real file instead of serving an empty list.
+      if (disk.rootPath != null) {
+        slot.loaded = true;
+      }
       _notify();
     }
   }

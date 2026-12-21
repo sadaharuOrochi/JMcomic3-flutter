@@ -145,11 +145,18 @@ class Methods {
   Future<ComicsResponse> comics(String slug, SortBy sortBy, int page) async {
     final normalizedSlug = slug.trim();
     final cacheKey = "$normalizedSlug|${sortBy.value}|$page";
-    return _cachedEntity(_comicsCache, cacheKey, 'comics', {
-      "categories_slug": normalizedSlug,
-      "sort_by": sortBy.value,
-      "page": page,
-    }, ComicsResponse.fromJson, label: '浏览列表 $normalizedSlug 第$page页');
+    return _cachedEntity(
+      _comicsCache,
+      cacheKey,
+      'comics',
+      {
+        "categories_slug": normalizedSlug,
+        "sort_by": sortBy.value,
+        "page": page,
+      },
+      ComicsResponse.fromJson,
+      label: '浏览列表 $normalizedSlug 第$page页',
+    );
   }
 
   Future<ComicsResponse> comicSearch(
@@ -158,11 +165,14 @@ class Methods {
     int page,
   ) async {
     final key = "$searchQuery|${sortBy.value}|$page";
-    return _cachedEntity(_comicsCache, key, 'comic_search', {
-      "search_query": searchQuery,
-      "sort_by": sortBy.value,
-      "page": page,
-    }, ComicsResponse.fromJson, label: '搜索 "$searchQuery" 第$page页');
+    return _cachedEntity(
+      _comicsCache,
+      key,
+      'comic_search',
+      {"search_query": searchQuery, "sort_by": sortBy.value, "page": page},
+      ComicsResponse.fromJson,
+      label: '搜索 "$searchQuery" 第$page页',
+    );
   }
 
   /// Network-only list read used by the update check (bypasses all caches).
@@ -310,16 +320,19 @@ class Methods {
 
   Future<CommentPage> forum(String? mode, int? aid, int? uid, int page) async {
     final key = "$mode|$aid|$uid|$page";
-    return _cachedEntity(_albumCache, 'forum|$key', 'forum', {
-      "mode": mode,
-      "aid": aid,
-      "uid": uid,
-      "page": page,
-    }, CommentPage.fromJson, label: '评论 $aid 第$page页');
+    return _cachedEntity(
+      _albumCache,
+      'forum|$key',
+      'forum',
+      {"mode": mode, "aid": aid, "uid": uid, "page": page},
+      CommentPage.fromJson,
+      label: '评论 $aid 第$page页',
+    );
   }
 
   Future<Favorite> favorites(int folderId, int page, String o) async {
     if (fkGuestOnly) {
+      await FkLocalFavorites.instance.init();
       return FkLocalFavorites.instance.page(folderId, page, o);
     }
     return _entity('favorites', {
@@ -331,6 +344,7 @@ class Methods {
 
   Future<Favorite> favorite() async {
     if (fkGuestOnly) {
+      await FkLocalFavorites.instance.init();
       return FkLocalFavorites.instance.page(0, 1, 'mr');
     }
     return _entity('favorite', '', Favorite.fromJson);
@@ -922,6 +936,20 @@ class Methods {
     return path;
   }
 
+  /// Opens the Android SAF directory picker at [initialPath] (when it is on
+  /// primary shared storage) and returns the resolved file path, or null when
+  /// the user cancels.
+  Future<String?> androidPickDirectory(String initialPath) async {
+    final raw = await _transport.invokePlatform(
+      'androidPickDirectory',
+      initialPath,
+    );
+    if (raw is! String || raw.isEmpty) {
+      return null;
+    }
+    return androidDirectoryPath(Uri.parse(raw));
+  }
+
   Future<String> getDownloadAndExportTo() async {
     return await _invoke("get_download_and_export_to", "");
   }
@@ -1005,10 +1033,13 @@ class Methods {
     String typeId,
     int page,
   ) async {
-    return _cachedEntity(_categoriesCache, '$categoryId|$typeId|$page', 'week_filter', {
-      "category_id": categoryId,
-      "type_id": typeId,
-      "page": page,
-    }, WeekFilterResponse.fromJson, label: '周表筛选 第$page页');
+    return _cachedEntity(
+      _categoriesCache,
+      '$categoryId|$typeId|$page',
+      'week_filter',
+      {"category_id": categoryId, "type_id": typeId, "page": page},
+      WeekFilterResponse.fromJson,
+      label: '周表筛选 第$page页',
+    );
   }
 }

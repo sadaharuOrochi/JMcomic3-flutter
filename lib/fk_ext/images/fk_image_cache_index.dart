@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
+import 'package:jmcomic3/fk_ext/local/fk_block_list.dart';
 
 import 'fk_image_cache.dart';
 
@@ -54,6 +56,8 @@ class FkImageCacheIndex {
   bool _loaded = false;
   Future<void>? _loading;
 
+  bool get loaded => _loaded;
+
   Future<void> init() {
     if (_loaded) {
       return Future<void>.value();
@@ -93,7 +97,10 @@ class FkImageCacheIndex {
     if (chapterId <= 0 || comicId <= 0) {
       return;
     }
-    final record = _comics.putIfAbsent(comicId, () => _ComicRecord(id: comicId));
+    final record = _comics.putIfAbsent(
+      comicId,
+      () => _ComicRecord(id: comicId),
+    );
     record.chapters.add(chapterId);
     _chapterToComic[chapterId] = comicId;
     _saveSoon();
@@ -101,11 +108,18 @@ class FkImageCacheIndex {
 
   int? comicOfChapter(int chapterId) => _chapterToComic[chapterId];
 
+  /// Total pages reported by download metadata, or 0 when unknown.
+  int imageTotalOf(int comicId) => _comics[comicId]?.imageTotal ?? 0;
+
   /// Measures every registered comic against the current cache contents.
   Future<List<FkCachedComicInfo>> buildList() async {
     await init();
+    await FkBlockList.instance.init();
     final result = <FkCachedComicInfo>[];
     for (final record in _comics.values) {
+      if (FkBlockList.instance.contains(record.id)) {
+        continue;
+      }
       final chapters = record.chapters.toList(growable: false);
       final dirs = <String>[
         'list/${record.id}',
@@ -180,43 +194,55 @@ class FkImageCacheIndex {
 
   ValueListenable<int> get revisionListenable => revision;
 
+  /// Drops the in-memory copy and re-reads from the cache root.
+  Future<void> reload() async {
+    _comics.clear();
+    _chapterToComic.clear();
+    _loaded = false;
+    _loading = null;
+    _bump();
+    await init();
+  }
+
   Future<void> _restore() async {
     try {
       final root = await FkImageCache.instance.ensureReadyRoot();
-      if (root != null) {
-        var file = File('$root/$_fileName');
-        if (!await file.exists()) {
-          final legacy = File('$root/fkImageCacheIndex.json');
-          if (await legacy.exists()) {
-            file = legacy;
-          }
+      if (root == null) {
+        _loading = null;
+        return;
+      }
+      var file = File('$root/$_fileName');
+      if (!await file.exists()) {
+        final legacy = File('$root/fkImageCacheIndex.json');
+        if (await legacy.exists()) {
+          file = legacy;
         }
-        if (await file.exists()) {
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is Map && decoded['comics'] is List) {
-            for (final item in decoded['comics'] as List) {
-              if (item is! Map) {
-                continue;
-              }
-              final id = _intOf(item['id']);
-              if (id <= 0) {
-                continue;
-              }
-              final record = _ComicRecord(id: id)
-                ..name = '${item['name'] ?? ''}'
-                ..imageTotal = _intOf(item['total']);
-              final chapters = item['chapters'];
-              if (chapters is List) {
-                for (final chapter in chapters) {
-                  final value = _intOf(chapter);
-                  if (value > 0) {
-                    record.chapters.add(value);
-                    _chapterToComic[value] = id;
-                  }
+      }
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map && decoded['comics'] is List) {
+          for (final item in decoded['comics'] as List) {
+            if (item is! Map) {
+              continue;
+            }
+            final id = _intOf(item['id']);
+            if (id <= 0) {
+              continue;
+            }
+            final record = _ComicRecord(id: id)
+              ..name = '${item['name'] ?? ''}'
+              ..imageTotal = _intOf(item['total']);
+            final chapters = item['chapters'];
+            if (chapters is List) {
+              for (final chapter in chapters) {
+                final value = _intOf(chapter);
+                if (value > 0) {
+                  record.chapters.add(value);
+                  _chapterToComic[value] = id;
                 }
               }
-              _comics[id] = record;
             }
+            _comics[id] = record;
           }
         }
       }
@@ -237,6 +263,7 @@ class FkImageCacheIndex {
     try {
       final root = await FkImageCache.instance.ensureReadyRoot();
       if (root == null) {
+        FkCacheAlerts.instance.report('图片缓存索引保存失败：缓存目录不可写');
         return;
       }
       final data = {
@@ -250,11 +277,11 @@ class FkImageCacheIndex {
             },
         ],
       };
-      await File(
-        '$root/$_fileName',
-      ).writeAsString(jsonEncode(data), flush: true);
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkImageCacheIndex save failed: $e');
+      FkCacheAlerts.instance.report('图片缓存索引保存失败：缓存目录不可写');
     }
   }
 

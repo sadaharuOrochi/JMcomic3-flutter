@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_activity.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_disk.dart';
 
 import 'fk_image_cache_index.dart';
@@ -42,6 +44,7 @@ class FkImageCache {
   String? _root;
   bool _resolved = false;
   Future<String?>? _resolving;
+  DateTime _lastResolveAttempt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _mirroring = false;
   final Set<int> _mirroredAlbums = <int>{};
   final Set<int> _mirroredChapters = <int>{};
@@ -204,6 +207,8 @@ class FkImageCache {
       return;
     }
     _mirroredChapters.add(chapterId);
+    final activity = FkImageActivity.instance;
+    activity.begin();
     try {
       final images = await methods.dlImageByChapterId(chapterId);
       for (final image in images) {
@@ -220,6 +225,8 @@ class FkImageCache {
     } catch (e) {
       _mirroredChapters.remove(chapterId);
       debugPrient('FkImageCache mirror chapter $chapterId failed: $e');
+    } finally {
+      activity.end();
     }
   }
 
@@ -355,10 +362,21 @@ class FkImageCache {
     return normalized.isEmpty ? 'unknown' : normalized;
   }
 
-  Future<String?> _ensureRoot() {    if (_resolved) {
+  Future<String?> _ensureRoot() {
+    if (_resolved && _root != null) {
       return Future<String?>.value(_root);
     }
-    return _resolving ??= _resolve();
+    final pending = _resolving;
+    if (pending != null) {
+      return pending;
+    }
+    if (_resolved &&
+        DateTime.now().difference(_lastResolveAttempt) <
+            const Duration(seconds: 1)) {
+      return Future<String?>.value(_root);
+    }
+    _lastResolveAttempt = DateTime.now();
+    return _resolving = _resolve();
   }
 
   Future<String?> _resolve() async {
@@ -374,6 +392,9 @@ class FkImageCache {
         if (base != null) {
           _root = await _ensureWritable('$base/data');
         }
+      }
+      if (_root == null) {
+        FkCacheAlerts.instance.report('图片缓存目录不可写，无法保存图片');
       }
       if (_root != null) {
         await _writeNoMedia(_root!);

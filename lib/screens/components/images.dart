@@ -8,7 +8,10 @@ import 'package:jmcomic3/screens/components/file_actions.dart';
 import 'package:jmcomic3/basic/image_decode_targets.dart';
 import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/page_image_provider.dart';
+import 'package:jmcomic3/basic/reader_image_session.dart';
 import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_activity.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/types.dart';
 
@@ -321,6 +324,7 @@ class JMPageImage extends StatefulWidget {
 
   /// Reader pages are scaled at paint time, not distorted into codec buckets.
   final bool preserveSourceAspectRatio;
+  final BoxFit fit;
   final double? width;
   final double? height;
   final Function(Size size)? onTrueSize;
@@ -328,6 +332,13 @@ class JMPageImage extends StatefulWidget {
   /// The reader supplies its preload provider so visible and warmed images
   /// share one Flutter cache key, including session and offline identity.
   final PageImageProvider? provider;
+
+  /// Detail pages read cache A only; only the preload task may download.
+  final bool cacheOnly;
+
+  /// Bumped when the preload task reports progress. A cache-only image that
+  /// was missing retries its lookup when this changes.
+  final int cacheRevision;
 
   const JMPageImage(
     this.id,
@@ -337,10 +348,13 @@ class JMPageImage extends StatefulWidget {
     this.localPath,
     this.localOnly = false,
     this.preserveSourceAspectRatio = false,
+    this.fit = BoxFit.cover,
     this.width,
     this.height,
     this.provider,
     this.onTrueSize,
+    this.cacheOnly = false,
+    this.cacheRevision = 0,
   }) : super(key: key);
 
   @override
@@ -352,6 +366,7 @@ class _JMPageImageState extends State<JMPageImage> {
   int _generation = 0;
   int _autoRetryCount = 0;
   bool _autoRetryQueued = false;
+  bool _cacheMiss = false;
 
   @override
   void initState() {
@@ -367,10 +382,18 @@ class _JMPageImageState extends State<JMPageImage> {
         oldWidget.pageIndex != widget.pageIndex ||
         oldWidget.localOnly != widget.localOnly ||
         oldWidget.localPath != widget.localPath ||
-        oldWidget.provider != widget.provider) {
+        oldWidget.provider != widget.provider ||
+        oldWidget.cacheOnly != widget.cacheOnly) {
       _generation++;
       _autoRetryCount = 0;
       _autoRetryQueued = false;
+      _cacheMiss = false;
+      _future = _init();
+    } else if (widget.cacheOnly &&
+        oldWidget.cacheRevision != widget.cacheRevision &&
+        _cacheMiss) {
+      _cacheMiss = false;
+      _generation++;
       _future = _init();
     }
   }
@@ -390,14 +413,30 @@ class _JMPageImageState extends State<JMPageImage> {
     final onTrueSize = widget.onTrueSize;
     final session = widget.provider?.readerSession;
     final suppliedPath = widget.localPath?.trim();
-    final path = await resolvePageImagePath(
-      id,
-      imageName,
-      localPath: suppliedPath,
-      localOnly: localOnly,
-      forceRefresh: forceRefresh,
-      readerSession: session,
-    );
+    final activity = FkImageActivity.instance;
+    activity.begin();
+    final String path;
+    try {
+      if (widget.cacheOnly) {
+        path = await _resolveCacheOnlyPath(
+          id,
+          imageName,
+          suppliedPath: suppliedPath,
+          session: session,
+        );
+      } else {
+        path = await resolvePageImagePath(
+          id,
+          imageName,
+          localPath: suppliedPath,
+          localOnly: localOnly,
+          forceRefresh: forceRefresh,
+          readerSession: session,
+        );
+      }
+    } finally {
+      activity.end();
+    }
     // A newer widget/reload may have replaced this request while the path was
     // loading. Do not start a force-refresh size lookup from the stale
     // request, since it could evict the newer size Future for the same key.
@@ -444,6 +483,33 @@ class _JMPageImageState extends State<JMPageImage> {
     return path;
   }
 
+  /// Detail pages never download: resolve a downloaded file or cache A only.
+  Future<String> _resolveCacheOnlyPath(
+    int id,
+    String imageName, {
+    required String? suppliedPath,
+    required ReaderImageSession? session,
+  }) async {
+    if (suppliedPath != null && suppliedPath.isNotEmpty) {
+      return resolvePageImagePath(
+        id,
+        imageName,
+        localPath: suppliedPath,
+        localOnly: true,
+        readerSession: session,
+      );
+    }
+    final hit = await FkImageCache.instance.lookup(
+      FkImageCache.pageKey(id, imageName),
+    );
+    if (hit == null) {
+      _cacheMiss = true;
+      throw StateError('image not preloaded');
+    }
+    _cacheMiss = false;
+    return hit;
+  }
+
   void _reload() {
     evictPageImageMemoryCache(widget.id, widget.imageName);
     _generation++;
@@ -478,7 +544,9 @@ class _JMPageImageState extends State<JMPageImage> {
       _future,
       widget.width,
       widget.height,
+      fit: widget.fit,
       offlineOnly: widget.localOnly,
+      cacheOnly: widget.cacheOnly,
       preserveSourceAspectRatio: widget.preserveSourceAspectRatio,
       imageProvider: widget.provider,
       onReload: _reload,
@@ -501,6 +569,7 @@ Widget _pathFutureImage(
   ValueChanged<ImageProvider>? onImageProvider,
   ImageProvider? imageProvider,
   bool offlineOnly = false,
+  bool cacheOnly = false,
   bool preserveSourceAspectRatio = false,
   bool retryOnTap = true,
 }) {
@@ -514,6 +583,14 @@ Widget _pathFutureImage(
         debugPrient("image load stack: ${snapshot.stackTrace?.runtimeType}");
         if (offlineOnly) {
           return _buildOfflineImageUnavailable(
+            context,
+            width,
+            height,
+            onReload: onReload,
+          );
+        }
+        if (cacheOnly) {
+          return _buildPreloadPending(
             context,
             width,
             height,
@@ -552,6 +629,14 @@ Widget _pathFutureImage(
         debugPrient("image load failed: invalid result");
         if (offlineOnly) {
           return _buildOfflineImageUnavailable(
+            context,
+            width,
+            height,
+            onReload: onReload,
+          );
+        }
+        if (cacheOnly) {
+          return _buildPreloadPending(
             context,
             width,
             height,
@@ -617,6 +702,41 @@ Widget _buildOfflineImageUnavailable(
             ),
           ],
         ),
+      ),
+    ),
+  );
+  if (onReload == null) {
+    return content;
+  }
+  return GestureDetector(
+    behavior: HitTestBehavior.opaque,
+    onTap: onReload,
+    child: content,
+  );
+}
+
+/// Cache-only pages wait for the detail preload task; tapping retries the
+/// cache lookup without ever falling back to the network.
+Widget _buildPreloadPending(
+  BuildContext context,
+  double? width,
+  double? height, {
+  VoidCallback? onReload,
+}) {
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final size = width != null && height != null
+      ? math.min(width, height).clamp(20.0, 44.0).toDouble()
+      : 30.0;
+  final content = Container(
+    width: width,
+    height: height,
+    color: scheme.surfaceContainerLow,
+    child: Center(
+      child: Icon(
+        Icons.downloading,
+        size: size,
+        color: scheme.onSurfaceVariant.withValues(alpha: .45),
       ),
     ),
   );

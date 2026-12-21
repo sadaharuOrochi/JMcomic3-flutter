@@ -25,6 +25,8 @@ import 'package:jmcomic3/screens/components/content_loading.dart';
 import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:jmcomic3/basic/page_image_provider.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_activity.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 
 import '../configs/ignore_view_log.dart';
 import '../configs/no_animation.dart';
@@ -557,38 +559,62 @@ abstract class _ComicReaderState extends State<_ComicReader>
   /// cache A/back-end). Leaving the reader invalidates the generation and
   /// stops the loop.
   Future<void> _preloadAllPages() async {
-    final generation = ++_allPreloadGeneration;
-    final pages = _pages;
-    if (mounted) {
-      setState(() {
-        _allPreloadRunning = true;
-        _allPreloadRemaining = pages.length;
-        _allPreloadFailed = 0;
-        _allPreloadFailedPages.clear();
-      });
-    }
-    for (var index = 0; index < pages.length; index++) {
+    final activity = FkImageActivity.instance;
+    activity.begin();
+    try {
+      final generation = ++_allPreloadGeneration;
+      final pages = _pages;
+      if (mounted) {
+        setState(() {
+          _allPreloadRunning = true;
+          _allPreloadRemaining = 0;
+          _allPreloadFailed = 0;
+          _allPreloadFailedPages.clear();
+        });
+      }
+      // Only count pages that are not already available in cache A / locally.
+      final pending = <PageDescriptor>[];
+      for (final page in pages) {
+        if (!mounted || generation != _allPreloadGeneration) return;
+        var cached = page.localAvailable && page.localPath != null;
+        if (!cached) {
+          cached =
+              await FkImageCache.instance.lookup(
+                FkImageCache.pageKey(widget.chapter.id, page.name),
+              ) !=
+              null;
+        }
+        if (!cached) {
+          pending.add(page);
+        }
+      }
       if (!mounted || generation != _allPreloadGeneration) return;
-      final page = pages[index];
-      try {
-        await resolvePageImagePath(
-          widget.comicId,
-          page.name,
-          localPath: page.localAvailable ? page.localPath : null,
-          localOnly: page.localPath != null,
-          readerSession: _imageSession,
-        );
-      } catch (_) {
-        if (generation != _allPreloadGeneration) return;
-        _allPreloadFailedPages.add(page);
-        if (mounted) setState(() => _allPreloadFailed++);
+      setState(() => _allPreloadRemaining = pending.length);
+      for (var index = 0; index < pending.length; index++) {
+        if (!mounted || generation != _allPreloadGeneration) return;
+        final page = pending[index];
+        try {
+          await resolvePageImagePath(
+            widget.chapter.id,
+            page.name,
+            localPath: page.localAvailable ? page.localPath : null,
+            localOnly: page.localPath != null,
+            readerSession: _imageSession,
+          );
+        } catch (_) {
+          if (generation != _allPreloadGeneration) return;
+          _allPreloadFailedPages.add(page);
+          if (mounted) setState(() => _allPreloadFailed++);
+        }
+        if (mounted && generation == _allPreloadGeneration) {
+          setState(() => _allPreloadRemaining = pending.length - index - 1);
+        }
       }
       if (mounted && generation == _allPreloadGeneration) {
-        setState(() => _allPreloadRemaining = pages.length - index - 1);
+        setState(() => _allPreloadRunning = false);
       }
-    }
-    if (mounted && generation == _allPreloadGeneration) {
-      setState(() => _allPreloadRunning = false);
+    } finally {
+      activity.end();
     }
   }
 
@@ -602,25 +628,31 @@ abstract class _ComicReaderState extends State<_ComicReader>
       _allPreloadRemaining = failed.length;
       _allPreloadFailed = 0;
     });
-    for (var index = 0; index < failed.length; index++) {
-      if (!mounted || generation != _allPreloadGeneration) return;
-      final page = failed[index];
-      try {
-        await resolvePageImagePath(
-          widget.comicId,
-          page.name,
-          localPath: page.localAvailable ? page.localPath : null,
-          localOnly: page.localPath != null,
-          readerSession: _imageSession,
-        );
-      } catch (_) {
-        if (generation != _allPreloadGeneration) return;
-        _allPreloadFailedPages.add(page);
-        if (mounted) setState(() => _allPreloadFailed++);
+    final activity = FkImageActivity.instance;
+    activity.begin();
+    try {
+      for (var index = 0; index < failed.length; index++) {
+        if (!mounted || generation != _allPreloadGeneration) return;
+        final page = failed[index];
+        try {
+          await resolvePageImagePath(
+            widget.chapter.id,
+            page.name,
+            localPath: page.localAvailable ? page.localPath : null,
+            localOnly: page.localPath != null,
+            readerSession: _imageSession,
+          );
+        } catch (_) {
+          if (generation != _allPreloadGeneration) return;
+          _allPreloadFailedPages.add(page);
+          if (mounted) setState(() => _allPreloadFailed++);
+        }
+        if (mounted && generation == _allPreloadGeneration) {
+          setState(() => _allPreloadRemaining = failed.length - index - 1);
+        }
       }
-      if (mounted && generation == _allPreloadGeneration) {
-        setState(() => _allPreloadRemaining = failed.length - index - 1);
-      }
+    } finally {
+      activity.end();
     }
     if (mounted && generation == _allPreloadGeneration) {
       setState(() => _allPreloadRunning = false);

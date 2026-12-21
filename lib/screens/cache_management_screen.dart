@@ -4,7 +4,6 @@ import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
-import 'package:jmcomic3/fk_ext/local/fk_my_tags.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/comic_info_screen.dart';
 import 'package:jmcomic3/screens/comic_search_screen.dart';
@@ -70,11 +69,39 @@ class _SearchListCacheTabState extends State<_SearchListCacheTab> {
   final Set<String> _selected = <String>{};
   bool _selectionMode = false;
 
+  @override
+  void initState() {
+    super.initState();
+    FkListCache.instance.revision.addListener(_onRevision);
+    _ensureLoaded();
+  }
+
+  @override
+  void dispose() {
+    FkListCache.instance.revision.removeListener(_onRevision);
+    super.dispose();
+  }
+
+  void _onRevision() {
+    if (mounted) setState(() {});
+  }
+
+  /// Restored slots carry only bookkeeping; load the payload so the entry
+  /// count and creation/update times reflect the actual cached data.
+  Future<void> _ensureLoaded() async {
+    final slots = List.of(FkListCache.instance.store.slots);
+    for (final slot in slots) {
+      if (!slot.loaded) {
+        await FkListCache.instance.store.ensureLoaded(slot);
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
   List<_ListRow> get _rows {
     return [
       for (final slot in FkListCache.instance.store.slots)
-        if (slot.identity.isSearch &&
-            !FkMyTags.instance.contains(slot.identity.query))
+        if (slot.identity.isSearch)
           (
             identity: slot.identity,
             entries: slot.entryCount,
@@ -355,8 +382,7 @@ class _OtherCacheTabState extends State<_OtherCacheTab> {
   List<_ListRow> get _listRows {
     return [
       for (final slot in FkListCache.instance.store.slots)
-        if (!slot.identity.isSearch ||
-            FkMyTags.instance.contains(slot.identity.query))
+        if (!slot.identity.isSearch)
           (
             identity: slot.identity,
             entries: slot.entryCount,

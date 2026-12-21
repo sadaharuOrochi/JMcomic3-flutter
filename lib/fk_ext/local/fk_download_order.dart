@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
 
 /// Stable download-list ordering by the moment a record was first seen.
@@ -22,6 +23,8 @@ class FkDownloadOrder {
   final Map<int, int> _seenAt = {};
   bool _loaded = false;
   Future<void>? _loading;
+
+  bool get loaded => _loaded;
 
   Future<void> init() {
     if (_loaded) {
@@ -62,27 +65,37 @@ class FkDownloadOrder {
     return sorted;
   }
 
+  /// Drops the in-memory copy and re-reads from the cache root.
+  Future<void> reload() async {
+    _seenAt.clear();
+    _loaded = false;
+    _loading = null;
+    await init();
+  }
+
   Future<void> _restore() async {
     try {
       final root = await _root();
-      if (root != null) {
-        for (final name in ['download_order.bin', 'download_order.json']) {
-          final file = File('$root/$name');
-          if (!await file.exists()) {
-            continue;
-          }
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is Map) {
-            decoded.forEach((key, value) {
-              final id = int.tryParse('$key');
-              final at = value is int ? value : int.tryParse('$value');
-              if (id != null && id > 0 && at != null && at > 0) {
-                _seenAt[id] = at;
-              }
-            });
-          }
-          break;
+      if (root == null) {
+        _loading = null;
+        return;
+      }
+      for (final name in ['download_order.bin', 'download_order.json']) {
+        final file = File('$root/$name');
+        if (!await file.exists()) {
+          continue;
         }
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map) {
+          decoded.forEach((key, value) {
+            final id = int.tryParse('$key');
+            final at = value is int ? value : int.tryParse('$value');
+            if (id != null && id > 0 && at != null && at > 0) {
+              _seenAt[id] = at;
+            }
+          });
+        }
+        break;
       }
     } catch (e) {
       debugPrient('FkDownloadOrder restore failed: $e');
@@ -100,16 +113,17 @@ class FkDownloadOrder {
     try {
       final root = await _root();
       if (root == null) {
+        FkCacheAlerts.instance.report('下载顺序保存失败：缓存目录不可写');
         return;
       }
       final data = <String, int>{
         for (final entry in _seenAt.entries) '${entry.key}': entry.value,
       };
-      await File(
-        '$root/$_fileName',
-      ).writeAsString(jsonEncode(data), flush: true);
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkDownloadOrder save failed: $e');
+      FkCacheAlerts.instance.report('下载顺序保存失败：缓存目录不可写');
     }
   }
 }

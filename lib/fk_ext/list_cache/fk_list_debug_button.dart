@@ -73,10 +73,8 @@ class _FkListDebugButtonState extends State<FkListDebugButton>
   }
 
   void _attach() {
-    _repaint = Listenable.merge([
-      FkListCache.instance.revision,
-      widget.pager,
-    ])..addListener(_onRepaint);
+    _repaint = Listenable.merge([FkListCache.instance.revision, widget.pager])
+      ..addListener(_onRepaint);
   }
 
   void _detach() {
@@ -118,40 +116,43 @@ class _FkListDebugButtonState extends State<FkListDebugButton>
       null => theme.colorScheme.outline,
     };
 
-    final size = widget.dense ? 32.0 : 40.0;
+    final size = widget.dense ? 28.0 : 30.0;
     final page = widget.currentPage();
     return Tooltip(
       message: '列表缓存 · 第$page页',
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: widget.dense ? 2 : 4),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Material(
-            color: Colors.transparent,
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: widget.onPressed,
-              child: AnimatedBuilder(
-                animation: _spin,
-                builder: (context, _) => CustomPaint(
-                  painter: _FkDebugRingPainter(
-                    color: color,
-                    spin: running ? _spin.value : null,
-                  ),
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          '$page',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            fontSize: widget.dense ? 11 : 12,
-                            fontWeight: FontWeight.w600,
-                            height: 1,
-                            color: color,
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: Center(
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: widget.onPressed,
+                child: AnimatedBuilder(
+                  animation: _spin,
+                  builder: (context, _) => CustomPaint(
+                    painter: _FkDebugRingPainter(
+                      color: color,
+                      spin: running ? _spin.value : null,
+                    ),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '$page',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontSize: widget.dense ? 9 : 10,
+                              fontWeight: FontWeight.w600,
+                              height: 1,
+                              color: color,
+                            ),
                           ),
                         ),
                       ),

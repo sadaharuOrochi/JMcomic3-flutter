@@ -5,10 +5,15 @@ import 'package:jmcomic3/basic/background_update.dart';
 import 'package:jmcomic3/configs/daily_sign.dart';
 import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/configs/versions.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
+import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/browser_screen.dart';
 import 'package:jmcomic3/screens/comic_search_screen.dart';
 import 'package:jmcomic3/screens/components/badge.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 import 'package:jmcomic3/screens/components/jm_logo.dart';
 import 'package:jmcomic3/screens/user_screen.dart';
@@ -26,6 +31,7 @@ class AppScreen extends StatefulWidget {
 class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
   final _searchBarController = FloatingSearchBarController();
   Timer? _dailySignTimer;
+  StreamSubscription<String>? _cacheAlertSub;
 
   List<AppScreenData> _screens(BuildContext context) {
     final l10n = context.l10n;
@@ -51,6 +57,14 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     setBackgroundUpdateOpenListener(_onBackgroundUpdateOpenRequested);
     loginEvent.subscribe(_dailySignAccountChanged);
+    _cacheAlertSub = FkCacheAlerts.instance.stream.listen((message) {
+      if (mounted) defaultToast(context, message);
+    });
+    FkCacheRootMonitor.instance.start();
+    FkTaskManager.instance.start();
+    // Runs while idle and keeps running in the background: the user explicitly
+    // wants cache completion to continue when the app is not in front.
+    FkIdleBackfill.instance.start();
     _scheduleDailySignReset();
     Future.delayed(Duration.zero, () async {
       if (!mounted) return;
@@ -72,6 +86,10 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
   void dispose() {
     setBackgroundUpdateOpenListener(null);
     WidgetsBinding.instance.removeObserver(this);
+    FkCacheRootMonitor.instance.stop();
+    FkIdleBackfill.instance.stop();
+    FkTaskManager.instance.stop();
+    _cacheAlertSub?.cancel();
     loginEvent.unsubscribe(_dailySignAccountChanged);
     _dailySignTimer?.cancel();
     versionEvent.unsubscribe(_versionSub);
@@ -84,6 +102,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     _dailySignTimer?.cancel();
     if (state == AppLifecycleState.resumed) {
       unawaited(openBackgroundUpdateIfRequested(context));
+      unawaited(FkCacheRootMonitor.instance.check());
       _refreshDailySign();
       _scheduleDailySignReset();
     }
@@ -129,48 +148,69 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     _pageController.jumpToPage(index);
   }
 
+  /// The system back key must never leave the app. On the library tab it
+  /// switches back to the browse tab; on the browse tab it only shows a hint.
+  void _handleSystemBack() {
+    if (_selectedIndex != 0) {
+      _onItemTapped(0);
+      return;
+    }
+    defaultToast(
+      context,
+      context.l10n.tr('返回键不会退出应用', en: 'Back does not exit the app'),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screens = _screens(context);
-    return ComicFloatingSearchBarScreen(
-      onQuery: (value) {
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) {
-              return ComicSearchScreen(initKeywords: value);
-            },
-          ),
-        );
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleSystemBack();
+        }
       },
-      controller: _searchBarController,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final useRail = constraints.maxWidth >= 840;
-          return Scaffold(
-            body: Row(
-              children: [
-                if (useRail) _buildNavigationRail(context, screens),
-                Expanded(
-                  key: const ValueKey('app-pages'),
-                  child: PageView(
-                    physics: const NeverScrollableScrollPhysics(),
-                    allowImplicitScrolling: false,
-                    controller: _pageController,
-                    onPageChanged: (index) {
-                      setState(() {
-                        _selectedIndex = index;
-                      });
-                    },
-                    children: screens.map((e) => e.screen).toList(),
-                  ),
-                ),
-              ],
+      child: ComicFloatingSearchBarScreen(
+        onQuery: (value) {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) {
+                return ComicSearchScreen(initKeywords: value);
+              },
             ),
-            bottomNavigationBar: useRail
-                ? null
-                : _buildBottomNavigationBar(context, screens),
           );
         },
+        controller: _searchBarController,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final useRail = constraints.maxWidth >= 840;
+            return Scaffold(
+              body: Row(
+                children: [
+                  if (useRail) _buildNavigationRail(context, screens),
+                  Expanded(
+                    key: const ValueKey('app-pages'),
+                    child: PageView(
+                      physics: const NeverScrollableScrollPhysics(),
+                      allowImplicitScrolling: false,
+                      controller: _pageController,
+                      onPageChanged: (index) {
+                        setState(() {
+                          _selectedIndex = index;
+                        });
+                      },
+                      children: screens.map((e) => e.screen).toList(),
+                    ),
+                  ),
+                ],
+              ),
+              bottomNavigationBar: useRail
+                  ? null
+                  : _buildBottomNavigationBar(context, screens),
+            );
+          },
+        ),
       ),
     );
   }

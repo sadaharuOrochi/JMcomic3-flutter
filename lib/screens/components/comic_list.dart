@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/entities.dart';
+import 'package:jmcomic3/fk_ext/images/fk_comic_image_counts.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/configs/pager_column_number.dart';
 import 'package:jmcomic3/configs/pager_cover_rate.dart';
 import 'package:jmcomic3/configs/pager_view_mode.dart';
@@ -47,6 +51,9 @@ class ComicList extends StatefulWidget {
   final Function? onScroll;
   final List<ComicLongPressMenuItem>? longPressMenuItems;
 
+  /// Favorites list: replace the bookmark marker with the album's image count.
+  final bool showImageCount;
+
   /// Reports the scroll offset of each page header (grid mode) after layout, so
   /// the pager can jump straight to a page instead of guessing.
   final void Function(Map<int, double> offsets)? onSectionOffsets;
@@ -61,6 +68,7 @@ class ComicList extends StatefulWidget {
     this.onScroll,
     this.longPressMenuItems,
     this.onSectionOffsets,
+    this.showImageCount = false,
   }) : super(key: key);
 
   @override
@@ -73,7 +81,24 @@ class _ComicListState extends State<ComicList> {
     currentPagerViewModeEvent.subscribe(_setState);
     pageColumnEvent.subscribe(_setState);
     pagerCoverRateEvent.subscribe(_setState);
+    FkLocalFavorites.instance.revision.addListener(_onFavoritesChanged);
+    if (widget.showImageCount) {
+      _attachImageCountListeners();
+    }
+    unawaited(FkLocalFavorites.instance.init());
     super.initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant ComicList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showImageCount != widget.showImageCount) {
+      if (widget.showImageCount) {
+        _attachImageCountListeners();
+      } else {
+        _detachImageCountListeners();
+      }
+    }
   }
 
   @override
@@ -81,7 +106,27 @@ class _ComicListState extends State<ComicList> {
     currentPagerViewModeEvent.unsubscribe(_setState);
     pageColumnEvent.unsubscribe(_setState);
     pagerCoverRateEvent.unsubscribe(_setState);
+    FkLocalFavorites.instance.revision.removeListener(_onFavoritesChanged);
+    _detachImageCountListeners();
     super.dispose();
+  }
+
+  void _attachImageCountListeners() {
+    FkComicImageCounts.instance.revision.addListener(_onImageCountsChanged);
+    FkImageCacheIndex.instance.revision.addListener(_onImageCountsChanged);
+  }
+
+  void _detachImageCountListeners() {
+    FkComicImageCounts.instance.revision.removeListener(_onImageCountsChanged);
+    FkImageCacheIndex.instance.revision.removeListener(_onImageCountsChanged);
+  }
+
+  void _onImageCountsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onFavoritesChanged() {
+    if (mounted) setState(() {});
   }
 
   _setState(_) {
@@ -215,13 +260,12 @@ class _ComicListState extends State<ComicList> {
                       horizontal: horizontalPadding,
                     ),
                     sliver: SliverGrid(
-                      gridDelegate:
-                          SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: columnCount,
-                            mainAxisSpacing: rowSpacing,
-                            crossAxisSpacing: spacing,
-                            mainAxisExtent: itemHeight,
-                          ),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columnCount,
+                        mainAxisSpacing: rowSpacing,
+                        crossAxisSpacing: spacing,
+                        mainAxisExtent: itemHeight,
+                      ),
                       delegate: SliverChildBuilderDelegate(
                         (context, index) => _buildGridItem(
                           section.items[index],
@@ -236,8 +280,7 @@ class _ComicListState extends State<ComicList> {
                     ),
                   ),
                 ],
-                if (widget.appendList != null &&
-                    widget.appendList!.isNotEmpty)
+                if (widget.appendList != null && widget.appendList!.isNotEmpty)
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       horizontalPadding,
@@ -314,38 +357,60 @@ class _ComicListState extends State<ComicList> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final image = _buildCover(comic, constraints);
-            if (currentPagerViewMode != PagerViewMode.titleInCover) {
-              return image;
-            }
+            final favorite = FkLocalFavorites.instance.isFavorite(comic.id);
             return Stack(
               fit: StackFit.expand,
               children: [
                 image,
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.fromLTRB(
-                      compact ? 6 : 8,
-                      compact ? 16 : 22,
-                      compact ? 6 : 8,
-                      compact ? 6 : 8,
-                    ),
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Colors.transparent, Color(0xD9000000)],
+                if (currentPagerViewMode == PagerViewMode.titleInCover)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Container(
+                      width: double.infinity,
+                      padding: EdgeInsets.fromLTRB(
+                        compact ? 6 : 8,
+                        compact ? 16 : 22,
+                        compact ? 6 : 8,
+                        compact ? 6 : 8,
+                      ),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Color(0xD9000000)],
+                        ),
+                      ),
+                      child: Text(
+                        comic.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: titleStyle.copyWith(color: Colors.white),
                       ),
                     ),
-                    child: Text(
-                      comic.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: titleStyle.copyWith(color: Colors.white),
+                  ),
+                if (widget.showImageCount)
+                  Positioned(
+                    top: compact ? 4 : 6,
+                    right: compact ? 4 : 6,
+                    child: _imageCountBadge(comic.id, compact: compact),
+                  )
+                else if (favorite)
+                  Positioned(
+                    top: compact ? 4 : 6,
+                    right: compact ? 4 : 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.bookmark,
+                        color: Colors.red,
+                        size: 16,
+                      ),
                     ),
                   ),
-                ),
               ],
             );
           },
@@ -375,6 +440,31 @@ class _ComicListState extends State<ComicList> {
               ],
             )
           : cover,
+    );
+  }
+
+  Widget _imageCountBadge(int comicId, {required bool compact}) {
+    final total = FkComicImageCounts.instance.totalOf(comicId);
+    final label = total > 0 ? '${total}P' : '--P';
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .62),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: .35),
+          width: .6,
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: compact ? 10 : 11,
+          fontWeight: FontWeight.w600,
+          height: 1.1,
+        ),
+      ),
     );
   }
 
@@ -485,7 +575,10 @@ class _ComicListState extends State<ComicList> {
               behavior: HitTestBehavior.opaque,
               onTap: () => _pushToComicInfo(comic),
               onLongPress: _longPressCallback(comic),
-              child: ComicInfoCard(comic),
+              child: ComicInfoCard(
+                comic,
+                showImageCount: widget.showImageCount,
+              ),
             ),
           );
           children.add(SizedBox(height: spacing));

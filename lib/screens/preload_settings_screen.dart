@@ -1,16 +1,18 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:jmcomic3/configs/app_lock.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
-import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
-import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
-import 'package:jmcomic3/fk_ext/list_cache/fk_list_disk.dart';
+import 'package:jmcomic3/configs/my_tag_insert_index.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_root_access.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/file_actions.dart';
+import 'package:jmcomic3/screens/components/fk_cache_permission_button.dart';
 
 class PreloadSettingsScreen extends StatefulWidget {
   const PreloadSettingsScreen({super.key});
@@ -85,6 +87,18 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _editRetryInterval() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('预加载失败重试间隔（秒）', en: 'Preload retry interval (s)'),
+      current: currentFkPreloadRetryIntervalSeconds(),
+      min: 1,
+      max: 300,
+    );
+    if (value == null) return;
+    await setFkPreloadRetryIntervalSeconds(value);
+    if (mounted) setState(() {});
+  }
+
   Future<void> _editConcurrency() async {
     final value = await _askNumber(
       title: context.l10n.tr('图片预加载并发数', en: 'Image preload concurrency'),
@@ -142,12 +156,48 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
       title: l10n.tr('详情图片大小', en: 'Detail image size'),
     );
     if (choice == null) return;
-    final columns = choice == large
-        ? 1
+    final mode = choice == large
+        ? detailImageModeLarge
         : choice == small
-        ? 5
-        : 3;
-    await setDetailImageColumns(columns);
+        ? detailImageModeSmall
+        : detailImageModeMedium;
+    await setDetailImageMode(mode);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editMediumColumns() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('中图每行数量', en: 'Medium images per row'),
+      current: currentDetailMediumColumns(),
+      min: 1,
+      max: 8,
+    );
+    if (value == null) return;
+    await setDetailMediumColumns(value);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editMyTagInsertIndex() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('自定义标签插入位置', en: 'Custom tag insertion position'),
+      current: currentMyTagInsertIndex(),
+      min: 0,
+      max: 20,
+    );
+    if (value == null) return;
+    await setMyTagInsertIndex(value);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editSmallColumns() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('小图每行数量', en: 'Small images per row'),
+      current: currentDetailSmallColumns(),
+      min: 1,
+      max: 8,
+    );
+    if (value == null) return;
+    await setDetailSmallColumns(value);
     if (mounted) setState(() {});
   }
 
@@ -177,25 +227,39 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (choice == useDefault) {
       path = '';
     } else {
-      if (!await androidMangeStorageRequest()) {
-        if (mounted) {
-          defaultToast(
-            context,
-            l10n.tr('文件访问权限被拒绝', en: 'File access was denied'),
-          );
-        }
-        return;
-      }
+      // Best effort: a directory inside the app-specific external storage is
+      // writable without this app-op, so never hard-block the picker.
+      await androidMangeStorageRequest();
       if (!mounted) return;
-      final selected = await chooseFolder(context);
+      final selected = await chooseFolder(
+        context,
+        initialDirectory: effectiveFkCacheRoot(),
+      );
       if (selected == null || !mounted) return;
       path = selected;
     }
+
+    // Never claim success for a directory that dart:io cannot write. This is
+    // the difference between a SAF tree grant and the file-path cache.
+    final probe = await probeFkCacheRoot(path);
+    if (!probe.writable) {
+      if (mounted) {
+        defaultToast(
+          context,
+          l10n.tr(
+            '该目录不可写，请授予“所有文件访问”权限',
+            en: 'Folder is not writable; enable All files access',
+          ),
+        );
+        await _offerOpenSettings();
+      }
+      return;
+    }
+
     await setFkCacheRoot(path);
-    // Make every cached store re-resolve its directory immediately.
-    FkListDisk.resetAll();
-    FkImageCache.instance.resetRoot();
-    FkDataCache.instance.resetRoot();
+    // Reset every cached store, reload local data and notify list screens so a
+    // previous "缓存目录不可写" error card retries automatically.
+    await FkCacheRootMonitor.instance.reconfigure();
     if (mounted) {
       setState(() {});
       defaultToast(
@@ -207,13 +271,60 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     }
   }
 
+  Future<void> _offerOpenSettings() async {
+    final l10n = context.l10n;
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('目录不可写', en: 'Folder not writable')),
+        content: Text(
+          l10n.tr(
+            '系统没有授予该目录的文件访问权限。请打开应用设置，允许“所有文件访问”后重试。',
+            en: 'The system did not grant file access to this folder. Open app settings, allow All files access, then retry.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('打开设置', en: 'Open settings')),
+          ),
+        ],
+      ),
+    );
+    if (open == true) {
+      await openAppSettings();
+    }
+  }
+
+  Widget _sectionHeader(String title) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
+      child: Text(
+        title,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.primary,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.tr('设置', en: 'Settings'))),
+      appBar: AppBar(
+        title: Text(l10n.tr('设置', en: 'Settings')),
+        actions: const [FkCachePermissionButton()],
+      ),
       body: ListView(
         children: [
+          _sectionHeader(l10n.tr('存储', en: 'Storage')),
           ListTile(
             leading: const Icon(Icons.folder_outlined),
             title: Text(l10n.tr('缓存主目录', en: 'Cache root directory')),
@@ -221,8 +332,8 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               hasCustomFkCacheRoot()
                   ? currentFkCacheRoot()
                   : l10n.tr(
-                      '默认目录（/storage/emulated/0/-/JMC）',
-                      en: 'Default directory (/storage/emulated/0/-/JMC)',
+                      '默认目录（/storage/emulated/0/Android/data/act.fk.jmc/-）',
+                      en: 'Default directory (/storage/emulated/0/Android/data/act.fk.jmc/-)',
                     ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -230,6 +341,7 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
             onTap: _chooseCacheRoot,
           ),
           const Divider(height: 1),
+          _sectionHeader(l10n.tr('应用锁', en: 'App lock')),
           ListTile(
             leading: const Icon(Icons.lock_outline),
             title: Text(l10n.tr('应用锁', en: 'App lock')),
@@ -267,9 +379,7 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.timer_outlined),
-            title: Text(
-              l10n.tr('后台锁定间隔（秒）', en: 'Background lock delay (s)'),
-            ),
+            title: Text(l10n.tr('后台锁定间隔（秒）', en: 'Background lock delay (s)')),
             subtitle: Text(
               l10n.tr(
                 '当前 ${currentLockBackgroundSeconds()} 秒',
@@ -279,6 +389,7 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
             onTap: _editLockSeconds,
           ),
           const Divider(height: 1),
+          _sectionHeader(l10n.tr('列表预加载', en: 'List preload')),
           ListTile(
             leading: const Icon(Icons.layers_outlined),
             title: Text(l10n.tr('列表预加载页数', en: 'Preload page count')),
@@ -304,10 +415,21 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
           ),
           const Divider(height: 1),
           ListTile(
-            leading: const Icon(Icons.image_outlined),
-            title: Text(
-              l10n.tr('图片预加载并发数', en: 'Image preload concurrency'),
+            leading: const Icon(Icons.replay_outlined),
+            title: Text(l10n.tr('失败重试间隔（秒）', en: 'Retry interval (s)')),
+            subtitle: Text(
+              l10n.tr(
+                '请求失败后等待多久重试（当前 ${currentFkPreloadRetryIntervalSeconds()} 秒）',
+                en: 'Delay before retrying a failed request (currently ${currentFkPreloadRetryIntervalSeconds()}s)',
+              ),
             ),
+            onTap: _editRetryInterval,
+          ),
+          const Divider(height: 1),
+          _sectionHeader(l10n.tr('图片', en: 'Images')),
+          ListTile(
+            leading: const Icon(Icons.image_outlined),
+            title: Text(l10n.tr('图片预加载并发数', en: 'Image preload concurrency')),
             subtitle: Text(
               l10n.tr(
                 '列表封面后台缓存的并发数量（当前 ${currentFkPreloadImageConcurrency()}）',
@@ -319,9 +441,7 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.replay_outlined),
-            title: Text(
-              l10n.tr('图片预加载重试次数', en: 'Image preload retries'),
-            ),
+            title: Text(l10n.tr('图片预加载重试次数', en: 'Image preload retries')),
             subtitle: Text(
               l10n.tr(
                 '封面下载失败后的重试次数（当前 ${currentFkPreloadImageRetries()}）',
@@ -335,14 +455,60 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
             leading: const Icon(Icons.grid_view_outlined),
             title: Text(l10n.tr('详情图片大小', en: 'Detail image size')),
             subtitle: Text(
-              currentDetailImageColumns() == 1
+              currentDetailImageMode() == detailImageModeLarge
                   ? l10n.tr('大图（每行 1 张）', en: 'Large (1 per row)')
-                  : currentDetailImageColumns() == 5
-                  ? l10n.tr('小图（每行 5 张）', en: 'Small (5 per row)')
-                  : l10n.tr('中图（每行 3 张）', en: 'Medium (3 per row)'),
+                  : currentDetailImageMode() == detailImageModeSmall
+                  ? l10n.tr(
+                      '小图（每行 ${currentDetailSmallColumns()} 张）',
+                      en: 'Small (${currentDetailSmallColumns()} per row)',
+                    )
+                  : l10n.tr(
+                      '中图（每行 ${currentDetailMediumColumns()} 张）',
+                      en: 'Medium (${currentDetailMediumColumns()} per row)',
+                    ),
             ),
             onTap: _chooseDetailColumns,
           ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.view_module_outlined),
+            title: Text(l10n.tr('中图每行数量', en: 'Medium images per row')),
+            subtitle: Text(
+              l10n.tr(
+                '中图模式下每行显示的图片数（当前 ${currentDetailMediumColumns()}）',
+                en: 'Images per row in medium mode (currently ${currentDetailMediumColumns()})',
+              ),
+            ),
+            onTap: _editMediumColumns,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.grid_view),
+            title: Text(l10n.tr('小图每行数量', en: 'Small images per row')),
+            subtitle: Text(
+              l10n.tr(
+                '小图模式下每行显示的图片数（当前 ${currentDetailSmallColumns()}）',
+                en: 'Images per row in small mode (currently ${currentDetailSmallColumns()})',
+              ),
+            ),
+            onTap: _editSmallColumns,
+          ),
+          const Divider(height: 1),
+          _sectionHeader(l10n.tr('首页标签', en: 'Home tags')),
+          ListTile(
+            leading: const Icon(Icons.sell_outlined),
+            title: Text(
+              l10n.tr('自定义标签插入位置', en: 'Custom tag insertion position'),
+            ),
+            subtitle: Text(
+              l10n.tr(
+                '插在第几个系统分类之前（当前 ${currentMyTagInsertIndex()}；0=第一个分类前，1=第二个分类前）',
+                en: 'Insert before which system category (currently ${currentMyTagInsertIndex()}; 0=before first, 1=before second)',
+              ),
+            ),
+            onTap: _editMyTagInsertIndex,
+          ),
+          const SizedBox(height: 24),
         ],
       ),
     );

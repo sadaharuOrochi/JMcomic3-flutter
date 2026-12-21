@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:jmcomic3/fk_ext/images/fk_image_activity.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 
 import 'image_decode_targets.dart';
@@ -110,7 +111,14 @@ class PageImageProvider extends ImageProvider<PageImageProvider> {
     ImageDecoderCallback decode,
   ) async {
     assert(key == this);
-    final path = await _pathForKey(key);
+    final activity = FkImageActivity.instance;
+    activity.begin();
+    final String path;
+    try {
+      path = await _pathForKey(key);
+    } finally {
+      activity.end();
+    }
     final bytes = await File(path).readAsBytes();
     if (!FkImageCache.instance.isCachePath(path)) {
       // Warm the public cache with the exact bytes we just decoded. This covers

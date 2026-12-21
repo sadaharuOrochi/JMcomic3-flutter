@@ -1,0 +1,761 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
+import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
+import 'package:jmcomic3/l10n/app_localizations.dart';
+import 'package:jmcomic3/screens/comic_info_screen.dart';
+import 'package:jmcomic3/screens/components/images.dart';
+
+import 'fk_task_manager.dart';
+
+/// Opens the task manager for the current list/detail.
+///
+/// [identity] is the list visible behind the dialog (browse/search). The detail
+/// page passes null and the dialog reads the detail stats from [FkTaskManager].
+Future<void> showFkTaskManagerDialog(
+  BuildContext context, {
+  FkListIdentity? identity,
+}) async {
+  // The idle rows need the local favorites; opening before the startup init
+  // finished must not show an empty list.
+  await FkLocalFavorites.instance.init();
+  if (!context.mounted) {
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    builder: (_) => _FkTaskManagerDialog(identity: identity),
+  );
+}
+
+class _FkTaskManagerDialog extends StatefulWidget {
+  const _FkTaskManagerDialog({this.identity});
+
+  final FkListIdentity? identity;
+
+  @override
+  State<_FkTaskManagerDialog> createState() => _FkTaskManagerDialogState();
+}
+
+class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: SizedBox(
+          height: 620,
+          child: Column(
+            children: [
+              _header(context),
+              const Divider(height: 1),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _preloadSection(context),
+                      const SizedBox(height: 18),
+                      const Divider(height: 1),
+                      const SizedBox(height: 14),
+                      _idleSection(context),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
+      child: Row(
+        children: [
+          const Icon(Icons.pending_actions, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  context.l10n.tr('任务管理', en: 'Task manager'),
+                  style: theme.textTheme.titleMedium,
+                ),
+                Text(
+                  context.l10n.tr(
+                    '预加载任务优先，空闲任务仅在空闲或后台运行',
+                    en: 'Preload first; idle task runs while idle or in background',
+                  ),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: context.l10n.tr('关闭', en: 'Close'),
+            icon: const Icon(Icons.close),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _preloadSection(BuildContext context) {
+    final manager = FkTaskManager.instance;
+    final kind = manager.kind;
+    final identity = widget.identity ?? manager.listIdentity;
+    final status = manager.preloadBusy
+        ? context.l10n.tr('执行中', en: 'Running')
+        : kind == FkPreloadTaskKind.none
+        ? context.l10n.tr('无任务', en: 'None')
+        : context.l10n.tr('已停止', en: 'Stopped');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionTitle(
+          context,
+          Icons.downloading,
+          context.l10n.tr('预加载任务', en: 'Preload task'),
+          status,
+        ),
+        const SizedBox(height: 8),
+        if (kind == FkPreloadTaskKind.detail)
+          _detailBlock(context)
+        else if (identity != null)
+          _listBlock(context, identity)
+        else
+          _emptyText(
+            context,
+            context.l10n.tr('当前没有预加载任务', en: 'No preload task'),
+          ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(
+    BuildContext context,
+    IconData icon,
+    String title,
+    String status,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: scheme.primary),
+        const SizedBox(width: 8),
+        Text(
+          title,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            status,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onSecondaryContainer,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _emptyText(BuildContext context, String text) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(text, style: Theme.of(context).textTheme.bodySmall),
+  );
+
+  Widget _listBlock(BuildContext context, FkListIdentity identity) {
+    final cache = FkListCache.instance;
+    final preload = cache.preloadState(identity);
+    final update = cache.updateStateOf(identity);
+    final covers = cache.listCoverStats(identity);
+    final cachedPages = cache.cachedPages(identity).length;
+    final theme = Theme.of(context);
+    final dataRunning = preload?.running ?? false;
+    final dataState = dataRunning
+        ? preload?.requestStartedAt != null
+              ? context.l10n.tr(
+                  '请求第 ${preload?.requestingPage ?? 0} 页中',
+                  en: 'Requesting page ${preload?.requestingPage ?? 0}',
+                )
+              : preload?.nextRequestAt != null
+              ? context.l10n.tr(
+                  '休眠中，${preload?.nextRequestLabel}请求下一页',
+                  en: 'Sleeping; next in ${preload?.nextRequestLabel}',
+                )
+              : context.l10n.tr('准备中', en: 'Preparing')
+        : (preload?.stopReason.isNotEmpty ?? false)
+        ? preload!.stopReason
+        : context.l10n.tr('尚未开始', en: 'Not started');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(identity.label, style: theme.textTheme.bodySmall),
+        const SizedBox(height: 8),
+        _blockCard(
+          context,
+          title: context.l10n.tr('数据预加载', en: 'Page data'),
+          icon: Icons.cloud_download_outlined,
+          lines: [
+            dataState,
+            context.l10n.tr(
+              '本次成功 ${preload?.succeeded ?? 0} 页 · 失败 ${preload?.failed ?? 0} 页 · 可服务 $cachedPages 页',
+              en: '${preload?.succeeded ?? 0} ok · ${preload?.failed ?? 0} failed · $cachedPages cached pages',
+            ),
+            _updateCheckLine(context, update),
+          ],
+          actions: [
+            OutlinedButton.icon(
+              onPressed: () => cache.retryPreload(identity),
+              icon: const Icon(Icons.replay, size: 17),
+              label: Text(context.l10n.tr('重试数据预加载', en: 'Retry page data')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _blockCard(
+          context,
+          title: context.l10n.tr('图片预加载', en: 'Cover images'),
+          icon: Icons.image_outlined,
+          lines: [
+            context.l10n.tr(
+              '列表共 ${covers.totalEntries} 项 · 已缓存 ${covers.cachedFound} · 缺失 ${covers.missing}',
+              en: '${covers.totalEntries} entries · ${covers.cachedFound} cached · ${covers.missing} missing',
+            ),
+            context.l10n.tr(
+              '本次新增 ${covers.loaded} · 失败 ${covers.failed} · 待处理 ${covers.pending} · 进行中 ${covers.active}',
+              en: '${covers.loaded} loaded · ${covers.failed} failed · ${covers.pending} pending · ${covers.active} active',
+            ),
+            if (covers.scanning)
+              context.l10n.tr('正在扫描列表缺失图片…', en: 'Scanning missing covers…'),
+          ],
+          actions: [
+            OutlinedButton.icon(
+              onPressed: covers.failed > 0
+                  ? () => cache.retryFailedCoverPrefetch(identity: identity)
+                  : null,
+              icon: const Icon(Icons.replay, size: 17),
+              label: Text(
+                context.l10n.tr(
+                  '重试失败图片（${covers.failed}）',
+                  en: 'Retry failed (${covers.failed})',
+                ),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => cache.scanListCovers(identity),
+              icon: const Icon(Icons.search, size: 17),
+              label: Text(context.l10n.tr('重新扫描缺失', en: 'Rescan missing')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  String _updateCheckLine(BuildContext context, FkUpdateCheckState update) {
+    final elapsed = _formatElapsed(update.elapsed);
+    switch (update.phase) {
+      case FkUpdateCheckPhase.idle:
+        return context.l10n.tr('更新检查：未开始', en: 'Update check: idle');
+      case FkUpdateCheckPhase.requesting:
+        return context.l10n.tr(
+          '更新检查：请求首页中 · $elapsed',
+          en: 'Update check: requesting page 1 · $elapsed',
+        );
+      case FkUpdateCheckPhase.updating:
+        return context.l10n.tr(
+          '更新检查：发现更新，补齐第 ${update.pagesFetched} 页 · $elapsed',
+          en: 'Update check: filling page ${update.pagesFetched} · $elapsed',
+        );
+      case FkUpdateCheckPhase.noUpdate:
+        return context.l10n.tr(
+          '更新检查：已完成，无更新 · $elapsed',
+          en: 'Update check: done, no update · $elapsed',
+        );
+      case FkUpdateCheckPhase.synced:
+        return context.l10n.tr(
+          '更新检查：已补齐到原缓存 · ${update.pagesFetched} 页 · $elapsed',
+          en: 'Update check: synced · ${update.pagesFetched} pages · $elapsed',
+        );
+      case FkUpdateCheckPhase.failed:
+        return context.l10n.tr(
+          '更新检查：失败 · ${update.error}',
+          en: 'Update check: failed · ${update.error}',
+        );
+    }
+  }
+
+  Widget _detailBlock(BuildContext context) {
+    final manager = FkTaskManager.instance;
+    final stats = manager.detail;
+    final theme = Theme.of(context);
+    if (stats.comicId <= 0) {
+      return _emptyText(
+        context,
+        context.l10n.tr('当前没有详情预加载任务', en: 'No detail preload task'),
+      );
+    }
+    final dataLine = stats.dataLoaded
+        ? context.l10n.tr(
+            '已加载 · 共 ${stats.total} 张图片',
+            en: 'Loaded · ${stats.total} images',
+          )
+        : context.l10n.tr('章节数据加载中…', en: 'Loading chapter data…');
+    final runLine = stats.running
+        ? context.l10n.tr('正在预加载图片', en: 'Downloading images')
+        : stats.failed > 0
+        ? context.l10n.tr('已停止，有失败图片', en: 'Stopped with failures')
+        : stats.total > 0
+        ? context.l10n.tr('已完成', en: 'Done')
+        : context.l10n.tr('等待数据', en: 'Waiting for data');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '${stats.comicName} · ${stats.chapterName.isEmpty ? '章节 ${stats.chapterId}' : stats.chapterName}',
+          style: theme.textTheme.bodySmall,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 8),
+        _blockCard(
+          context,
+          title: context.l10n.tr('详情数据', en: 'Chapter data'),
+          icon: Icons.menu_book_outlined,
+          lines: [
+            dataLine,
+            context.l10n.tr(
+              '详情任务耗时 ${_formatElapsed(stats.elapsed)}',
+              en: 'Detail task ${_formatElapsed(stats.elapsed)}',
+            ),
+          ],
+          actions: const [],
+        ),
+        const SizedBox(height: 8),
+        _blockCard(
+          context,
+          title: context.l10n.tr('详情图片', en: 'Detail images'),
+          icon: Icons.photo_library_outlined,
+          lines: [
+            runLine,
+            context.l10n.tr(
+              '共 ${stats.total} 张 · 已缓存 ${stats.cached} · 剩余 ${stats.remaining}',
+              en: '${stats.total} total · ${stats.cached} cached · ${stats.remaining} left',
+            ),
+            context.l10n.tr(
+              '本次新增 ${stats.loaded} · 失败 ${stats.failed}',
+              en: '${stats.loaded} loaded this run · ${stats.failed} failed',
+            ),
+            context.l10n.tr(
+              '详情页图片只由预加载任务下载，禁止自动下载',
+              en: 'Detail images are downloaded by the preload task only',
+            ),
+          ],
+          actions: [
+            OutlinedButton.icon(
+              onPressed: stats.failed > 0 && !stats.running
+                  ? () => manager.retryDetailFailed()
+                  : null,
+              icon: const Icon(Icons.replay, size: 17),
+              label: Text(
+                context.l10n.tr(
+                  '重试失败图片（${stats.failed}）',
+                  en: 'Retry failed (${stats.failed})',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _blockCard(
+    BuildContext context, {
+    required String title,
+    required IconData icon,
+    required List<String> lines,
+    required List<Widget> actions,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: .7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Text(
+                title,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final line in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(line, style: theme.textTheme.bodySmall),
+            ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Wrap(spacing: 8, runSpacing: 4, children: actions),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _idleSection(BuildContext context) {
+    final stats = FkIdleBackfill.instance.stats;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final idle = FkIdleBackfill.instance;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionTitle(
+          context,
+          Icons.hourglass_bottom,
+          context.l10n.tr('空闲任务', en: 'Idle task'),
+          stats.stateLabel,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          context.l10n.tr(
+            '预加载收藏的详情图片。没有预加载任务在执行（或应用切到后台）时自动运行。',
+            en: 'Preloads favorite detail images when no preload task is running or the app is in background.',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            if (stats.pausedByUser || (!stats.running && !stats.waiting))
+              FilledButton.icon(
+                onPressed: idle.resume,
+                icon: const Icon(Icons.play_arrow, size: 18),
+                label: Text(context.l10n.tr('开始', en: 'Start')),
+              )
+            else
+              OutlinedButton.icon(
+                onPressed: idle.pause,
+                icon: const Icon(Icons.pause, size: 18),
+                label: Text(context.l10n.tr('暂停', en: 'Pause')),
+              ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                context.l10n.tr(
+                  '收藏 ${stats.favoritesTotal} 本 · 完成 ${stats.favoritesDone} · 本次图片 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
+                  en: '${stats.favoritesTotal} favorites · ${stats.favoritesDone} done · ${stats.imagesLoaded} loaded · ${stats.imagesFailed} failed',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ],
+        ),
+        if (stats.running || stats.imagesLoaded > 0 || stats.startedAt != null)
+          Text(
+            context.l10n.tr(
+              '耗时 ${_formatElapsed(stats.elapsed)}',
+              en: 'Elapsed ${_formatElapsed(stats.elapsed)}',
+            ),
+            style: theme.textTheme.bodySmall,
+          ),
+        if (stats.waiting && stats.waitReason.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Icon(Icons.hourglass_top, size: 14, color: scheme.tertiary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  stats.waitReason,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.tertiary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (stats.note.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(stats.note, style: theme.textTheme.bodySmall),
+        ],
+        const SizedBox(height: 10),
+        if (stats.favorites.isEmpty)
+          _emptyText(
+            context,
+            context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
+          )
+        else
+          for (final favorite in stats.favorites)
+            _favoriteRow(context, favorite, stats.priorityComicId),
+      ],
+    );
+  }
+
+  Widget _favoriteRow(
+    BuildContext context,
+    FkIdleFavoriteStats favorite,
+    int? priorityComicId,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final idle = FkIdleBackfill.instance;
+    final prioritized = priorityComicId == favorite.comicId;
+    final detail =
+        favorite.total == 0 &&
+            favorite.required == 0 &&
+            favorite.loaded == 0 &&
+            favorite.failed == 0 &&
+            !favorite.scanning &&
+            !favorite.done
+        ? context.l10n.tr('待统计', en: 'Pending scan')
+        : favorite.required == 0 && favorite.failed == 0 && favorite.done
+        ? context.l10n.tr('已完整缓存', en: 'Fully cached')
+        : context.l10n.tr(
+            '共 ${favorite.total} · 需要 ${favorite.required} · 本次 ${favorite.loaded} · 失败 ${favorite.failed}',
+            en: '${favorite.total} total · ${favorite.required} needed · ${favorite.loaded} loaded · ${favorite.failed} failed',
+          );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 38,
+            height: 50,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: JM3x4Cover(
+                      comicId: favorite.comicId,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+                if (favorite.scanning)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black38,
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (favorite.failed > 0)
+                  Positioned(
+                    right: 1,
+                    bottom: 1,
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        color: scheme.error,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.error,
+                        size: 11,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => _openFavoriteDetail(context, favorite),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '[${favorite.total > 0 ? favorite.total : '--'}P]',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            favorite.name.trim().isEmpty
+                                ? 'ID ${favorite.comicId}'
+                                : favorite.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: favorite.failed > 0
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    _favoriteProgressBar(context, favorite),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: context.l10n.tr('开始', en: 'Start'),
+            visualDensity: VisualDensity.compact,
+            onPressed: favorite.scanning
+                ? null
+                : () => idle.startFavorite(favorite.comicId),
+            icon: Icon(
+              prioritized ? Icons.play_circle : Icons.play_circle_outline,
+              size: 20,
+              color: prioritized ? scheme.primary : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// One segment per image: green = cached, red = failed, grey = remaining.
+  /// The bar always represents the favorite's total image count.
+  Widget _favoriteProgressBar(
+    BuildContext context,
+    FkIdleFavoriteStats favorite,
+  ) {
+    final total = favorite.total;
+    if (total <= 0) {
+      return const SizedBox.shrink();
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final cachedBefore = (total - favorite.required).clamp(0, total).toInt();
+    final green = (cachedBefore + favorite.loaded).clamp(0, total).toInt();
+    final red = favorite.failed.clamp(0, total - green).toInt();
+    final pending = (total - green - red).clamp(0, total).toInt();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(3),
+        child: SizedBox(
+          height: 6,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (green > 0)
+                Expanded(
+                  flex: green,
+                  child: const ColoredBox(color: Color(0xFF2E7D32)),
+                ),
+              if (red > 0)
+                Expanded(
+                  flex: red,
+                  child: ColoredBox(color: scheme.error),
+                ),
+              if (pending > 0)
+                Expanded(
+                  flex: pending,
+                  child: ColoredBox(color: scheme.surfaceContainerHighest),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openFavoriteDetail(BuildContext context, FkIdleFavoriteStats favorite) {
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(
+      MaterialPageRoute(
+        builder: (_) => ComicInfoScreen(favorite.comicId, favorite.simple),
+      ),
+    );
+  }
+
+  String _formatElapsed(Duration duration) {
+    final seconds = duration.inSeconds;
+    if (seconds < 60) {
+      return '${seconds}s';
+    }
+    final minutes = seconds ~/ 60;
+    final rest = seconds % 60;
+    if (minutes < 60) {
+      return '${minutes}m ${rest}s';
+    }
+    return '${minutes ~/ 60}h ${minutes % 60}m';
+  }
+}

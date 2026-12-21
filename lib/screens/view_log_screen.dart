@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
@@ -18,6 +20,14 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
   final Set<int> _selected = <int>{};
   bool _deleting = false;
   bool _selectionMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Read the history as soon as the screen opens; a previous startup read may
+    // have been skipped while the cache root was not yet authorized.
+    unawaited(FkViewLog.instance.init());
+  }
 
   Future<void> _deleteSelected() async {
     if (_deleting || _selected.isEmpty) return;
@@ -138,6 +148,9 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
           child: ValueListenableBuilder<int>(
             valueListenable: FkViewLog.instance.revision,
             builder: (context, _, _) {
+              if (!FkViewLog.instance.loaded) {
+                return const Center(child: CircularProgressIndicator());
+              }
               final entries = FkViewLog.instance.all;
               _selected.removeWhere(
                 (id) => !entries.any((entry) => entry.comic.id == id),

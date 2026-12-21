@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
 
 /// Local snapshot of the download list so opening Downloads renders instantly
@@ -63,15 +64,15 @@ class FkDownloadCache {
     try {
       final root = await _root();
       if (root == null) {
+        FkCacheAlerts.instance.report('下载列表保存失败：缓存目录不可写');
         return;
       }
       final data = [for (final entry in downloads) entry.toJson()];
-      await File('$root/$_fileName').writeAsString(
-        jsonEncode(data),
-        flush: true,
-      );
+      await File('$root/$_fileName')
+          .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkDownloadCache write failed: $e');
+      FkCacheAlerts.instance.report('下载列表保存失败：缓存目录不可写');
     }
   }
 
