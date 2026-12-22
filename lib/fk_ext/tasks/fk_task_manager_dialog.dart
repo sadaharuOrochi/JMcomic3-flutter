@@ -18,6 +18,7 @@ import 'fk_task_manager.dart';
 Future<void> showFkTaskManagerDialog(
   BuildContext context, {
   FkListIdentity? identity,
+  VoidCallback? onRefreshList,
 }) async {
   // The idle rows need the local favorites; opening before the startup init
   // finished must not show an empty list.
@@ -27,14 +28,16 @@ Future<void> showFkTaskManagerDialog(
   }
   await showDialog<void>(
     context: context,
-    builder: (_) => _FkTaskManagerDialog(identity: identity),
+    builder: (_) =>
+        _FkTaskManagerDialog(identity: identity, onRefreshList: onRefreshList),
   );
 }
 
 class _FkTaskManagerDialog extends StatefulWidget {
-  const _FkTaskManagerDialog({this.identity});
+  const _FkTaskManagerDialog({this.identity, this.onRefreshList});
 
   final FkListIdentity? identity;
+  final VoidCallback? onRefreshList;
 
   @override
   State<_FkTaskManagerDialog> createState() => _FkTaskManagerDialogState();
@@ -133,7 +136,11 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final manager = FkTaskManager.instance;
     final kind = manager.kind;
     final identity = widget.identity ?? manager.listIdentity;
-    final status = manager.preloadBusy
+    final listPaused =
+        identity != null && FkListCache.instance.preloadPaused(identity);
+    final status = listPaused
+        ? context.l10n.tr('已暂停', en: 'Paused')
+        : manager.preloadBusy
         ? context.l10n.tr('执行中', en: 'Running')
         : kind == FkPreloadTaskKind.none
         ? context.l10n.tr('无任务', en: 'None')
@@ -210,7 +217,10 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final cachedPages = cache.cachedPages(identity).length;
     final theme = Theme.of(context);
     final dataRunning = preload?.running ?? false;
-    final dataState = dataRunning
+    final paused = cache.preloadPaused(identity);
+    final dataState = paused
+        ? context.l10n.tr('已暂停', en: 'Paused')
+        : dataRunning
         ? preload?.requestStartedAt != null
               ? context.l10n.tr(
                   '请求第 ${preload?.requestingPage ?? 0} 页中',
@@ -258,9 +268,32 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
               label: Text(context.l10n.tr('检查更新', en: 'Check updates')),
             ),
             OutlinedButton.icon(
-              onPressed: () => cache.retryPreload(identity),
-              icon: const Icon(Icons.replay, size: 17),
-              label: Text(context.l10n.tr('重试数据预加载', en: 'Retry page data')),
+              onPressed: () => cache.continuePreload(identity),
+              icon: const Icon(Icons.play_arrow, size: 17),
+              label: Text(
+                context.l10n.tr('继续预加载', en: 'Continue preload'),
+              ),
+            ),
+            OutlinedButton.icon(
+              // Pausing cancels the in-flight request, so no files are written
+              // if the app is force-closed afterwards.
+              onPressed: paused
+                  ? null
+                  : () => cache.pausePreload(identity),
+              icon: const Icon(Icons.pause, size: 17),
+              label: Text(context.l10n.tr('暂停预加载', en: 'Pause preload')),
+            ),
+            OutlinedButton.icon(
+              onPressed: widget.onRefreshList == null
+                  ? null
+                  : () {
+                      // Cache-safe: drop only the visible blocks, then reload
+                      // page 1 from the existing solidified cache.
+                      widget.onRefreshList!.call();
+                      Navigator.of(context).pop();
+                    },
+              icon: const Icon(Icons.refresh, size: 17),
+              label: Text(context.l10n.tr('刷新列表', en: 'Refresh list')),
             ),
           ],
         ),
@@ -458,24 +491,11 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
               en: '${stats.loaded} loaded this run · ${stats.failed} failed',
             ),
             context.l10n.tr(
-              '详情页图片只由预加载任务下载，禁止自动下载',
-              en: 'Detail images are downloaded by the preload task only',
+              '详情页图片只由预加载任务下载，失败后会自动重新预加载直到完成',
+              en: 'Detail images are downloaded by the preload task only; failures retry automatically until complete',
             ),
           ],
-          actions: [
-            OutlinedButton.icon(
-              onPressed: stats.failed > 0 && !stats.running
-                  ? () => manager.retryDetailFailed()
-                  : null,
-              icon: const Icon(Icons.replay, size: 17),
-              label: Text(
-                context.l10n.tr(
-                  '重试失败图片（${stats.failed}）',
-                  en: 'Retry failed (${stats.failed})',
-                ),
-              ),
-            ),
-          ],
+          actions: const [],
         ),
       ],
     );
@@ -534,10 +554,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final idle = FkIdleBackfill.instance;
-    final visible = [
-      for (final favorite in stats.favorites)
-        if (_visibleIdle(favorite)) favorite,
-    ];
+    final visible = stats.favorites;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -559,7 +576,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         Row(
           children: [
             FilledButton.tonalIcon(
-              onPressed: stats.computing ? null : idle.cycleMode,
+              onPressed: idle.cycleMode,
               icon: stats.computing
                   ? const SizedBox(
                       width: 16,
@@ -619,15 +636,14 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           Text(stats.note, style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 10),
-        if (!stats.computing)
-          if (visible.isEmpty)
-            _emptyText(
-              context,
-              context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
-            )
-          else
-            for (final favorite in visible)
-              _favoriteRow(context, favorite, stats.priorityComicId),
+        if (visible.isEmpty)
+          _emptyText(
+            context,
+            context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
+          )
+        else
+          for (final favorite in visible)
+            _favoriteRow(context, favorite, stats.priorityComicId),
       ],
     );
   }
@@ -652,21 +668,6 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
       case FkIdleMode.paused:
         return Icons.pause;
     }
-  }
-
-  /// Only favorites that need loading in this launch, or that this launch
-  /// completed, are listed. Favorites that were already fully cached before
-  /// this launch are hidden.
-  bool _visibleIdle(FkIdleFavoriteStats favorite) {
-    if (favorite.scanning) {
-      return true;
-    }
-    if (!favorite.done) {
-      return true;
-    }
-    return favorite.required > 0 ||
-        favorite.loaded > 0 ||
-        favorite.failed > 0;
   }
 
   Widget _favoriteRow(

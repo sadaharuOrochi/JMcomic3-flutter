@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/app_lock.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
+import 'package:jmcomic3/configs/fk_cache_debug.dart';
+import 'package:jmcomic3/configs/fk_cache_root_setting.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
 import 'package:jmcomic3/configs/my_tag_insert_index.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
@@ -143,26 +145,6 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _chooseDetailColumns() async {
-    final l10n = context.l10n;
-    final large = l10n.tr('大图（每行 1 张）', en: 'Large (1 per row)');
-    final medium = l10n.tr('中图（每行 3 张）', en: 'Medium (3 per row)');
-    final small = l10n.tr('小图（每行 5 张）', en: 'Small (5 per row)');
-    final choice = await chooseListDialog(
-      context,
-      values: [large, medium, small],
-      title: l10n.tr('详情图片大小', en: 'Detail image size'),
-    );
-    if (choice == null) return;
-    final mode = choice == large
-        ? detailImageModeLarge
-        : choice == small
-        ? detailImageModeSmall
-        : detailImageModeMedium;
-    await setDetailImageMode(mode);
-    if (mounted) setState(() {});
-  }
-
   Future<void> _editMediumColumns() async {
     final value = await _askNumber(
       title: context.l10n.tr('中图每行数量', en: 'Medium images per row'),
@@ -287,6 +269,11 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
       ),
       body: ListView(
         children: [
+          _sectionHeader(l10n.tr('缓存目录', en: 'Cache root')),
+          cacheRootSetting(),
+          const Divider(height: 1),
+          fkCacheDebugSetting(),
+          const Divider(height: 1),
           _sectionHeader(l10n.tr('存储', en: 'Storage')),
           ListTile(
             leading: const Icon(Icons.file_download_outlined),
@@ -419,25 +406,6 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               ),
             ),
             onTap: _editRetries,
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.grid_view_outlined),
-            title: Text(l10n.tr('详情图片大小', en: 'Detail image size')),
-            subtitle: Text(
-              currentDetailImageMode() == detailImageModeLarge
-                  ? l10n.tr('大图（每行 1 张）', en: 'Large (1 per row)')
-                  : currentDetailImageMode() == detailImageModeSmall
-                  ? l10n.tr(
-                      '小图（每行 ${currentDetailSmallColumns()} 张）',
-                      en: 'Small (${currentDetailSmallColumns()} per row)',
-                    )
-                  : l10n.tr(
-                      '中图（每行 ${currentDetailMediumColumns()} 张）',
-                      en: 'Medium (${currentDetailMediumColumns()} per row)',
-                    ),
-            ),
-            onTap: _chooseDetailColumns,
           ),
           const Divider(height: 1),
           ListTile(

@@ -512,6 +512,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               ),
               actions: [
                 const FkCachePermissionButton(),
+                _preloadCountBadge(),
                 _navButton(
                   Icons.cached,
                   _refreshingPreloaded ? null : _refreshPreloadedCounts,
@@ -904,42 +905,28 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     );
   }
 
-  Widget _preloadStatus(BuildContext context) {
+  /// Cached / total images of the selected chapter, shown in the top bar.
+  ///
+  /// The detail preload keeps retrying failed images automatically, so no
+  /// failure count or manual retry is surfaced here.
+  Widget _preloadCountBadge() {
     final stats = FkTaskManager.instance.detail;
     if (stats.comicId != widget.comicId ||
-        stats.chapterId != _selectedChapterId) {
+        stats.chapterId != _selectedChapterId ||
+        stats.total <= 0) {
       return const SizedBox.shrink();
     }
-    if (stats.running) {
-      return Text(
-        context.l10n.tr(
-          '预加载中 剩余${stats.remaining}',
-          en: 'Preloading ${stats.remaining} left',
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Text(
+        '${stats.cached}/${stats.total}',
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w600,
         ),
-        style: Theme.of(context).textTheme.bodySmall,
-      );
-    }
-    if (stats.failed > 0) {
-      return TextButton(
-        onPressed: () => FkTaskManager.instance.retryDetailFailed(),
-        child: Text(
-          context.l10n.tr(
-            '失败 ${stats.failed} · 重试',
-            en: 'Failed ${stats.failed} · Retry',
-          ),
-        ),
-      );
-    }
-    if (stats.total > 0) {
-      return Text(
-        context.l10n.tr(
-          '已缓存 ${stats.cached} / ${stats.total} 张',
-          en: '${stats.cached} / ${stats.total} cached',
-        ),
-        style: Theme.of(context).textTheme.bodySmall,
-      );
-    }
-    return const SizedBox.shrink();
+      ),
+    );
   }
 
   Widget _bottomBar(AlbumResponse? album, Color background) {
@@ -1001,7 +988,6 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  _preloadStatus(context),
                 ],
               ),
             ),

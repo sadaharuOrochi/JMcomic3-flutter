@@ -17,7 +17,6 @@ Future<void> showFkListCacheDebug(
   BuildContext context,
   FkListIdentity identity, {
   void Function(int page)? onPickPage,
-  void Function()? onRefreshList,
 }) async {
   await FkLocalFavorites.instance.init();
   await showDialog<void>(
@@ -25,21 +24,15 @@ Future<void> showFkListCacheDebug(
     builder: (_) => _FkListCacheDebugDialog(
       identity: identity,
       onPickPage: onPickPage,
-      onRefreshList: onRefreshList,
     ),
   );
 }
 
 class _FkListCacheDebugDialog extends StatefulWidget {
-  const _FkListCacheDebugDialog({
-    required this.identity,
-    this.onPickPage,
-    this.onRefreshList,
-  });
+  const _FkListCacheDebugDialog({required this.identity, this.onPickPage});
 
   final FkListIdentity identity;
   final void Function(int page)? onPickPage;
-  final void Function()? onRefreshList;
 
   @override
   State<_FkListCacheDebugDialog> createState() =>
@@ -155,22 +148,6 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
       visualDensity: VisualDensity.compact,
       textStyle: const TextStyle(fontSize: 13),
     );
-    final filled = FilledButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      minimumSize: const Size(0, 34),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.compact,
-      textStyle: const TextStyle(fontSize: 13),
-    );
-    final tonal = FilledButton.styleFrom(
-      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-      foregroundColor: Theme.of(context).colorScheme.onSecondaryContainer,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      minimumSize: const Size(0, 34),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.compact,
-      textStyle: const TextStyle(fontSize: 13),
-    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
       child: Row(
@@ -189,27 +166,6 @@ class _FkListCacheDebugDialogState extends State<_FkListCacheDebugDialog>
                 }
               },
               child: const Text('清除缓存', overflow: TextOverflow.ellipsis),
-            ),
-          ),
-          const SizedBox(width: 4),
-          Flexible(
-            child: FilledButton(
-              style: tonal,
-              onPressed: () {
-                // Refresh is cache-safe: never delete cached data. Drop only the
-                // visible blocks, then reload page 1 from the existing cache.
-                widget.onRefreshList?.call();
-                Navigator.of(context).pop();
-              },
-              child: const Text('刷新列表', overflow: TextOverflow.ellipsis),
-            ),
-          ),
-          const SizedBox(width: 4),
-          Flexible(
-            child: FilledButton(
-              style: filled,
-              onPressed: () => cache.continuePreload(widget.identity),
-              child: const Text('继续预加载', overflow: TextOverflow.ellipsis),
             ),
           ),
         ],

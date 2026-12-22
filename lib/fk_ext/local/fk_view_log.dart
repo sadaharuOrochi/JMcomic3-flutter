@@ -7,6 +7,7 @@ import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
 import '../fk_cache_alerts.dart';
+import '../images/fk_comic_image_counts.dart';
 import '../list_cache/fk_list_disk.dart';
 import 'fk_block_list.dart';
 
@@ -174,6 +175,7 @@ class FkViewLog {
     addtime: album.addtime,
     category: ComicSimpleCategory(),
     categorySub: ComicSimpleCategory(),
+    imageCount: FkComicImageCounts.instance.totalOf(album.id),
   );
 
   ComicSimple _comicFromBasic(ComicBasic comic) => ComicSimple(
@@ -186,6 +188,7 @@ class FkViewLog {
     addtime: comic.addtime,
     category: ComicSimpleCategory(),
     categorySub: ComicSimpleCategory(),
+    imageCount: FkComicImageCounts.instance.totalOf(comic.id),
   );
 
   /// Drops the in-memory copy and re-reads from the cache root.

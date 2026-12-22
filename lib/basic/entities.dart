@@ -193,6 +193,7 @@ class ComicSimple extends ComicBasic {
     int? addtime,
     required this.category,
     required this.categorySub,
+    this.imageCount = 0,
   }) : super(
          id: id,
          author: author,
@@ -205,6 +206,12 @@ class ComicSimple extends ComicBasic {
 
   late final ComicSimpleCategory category;
   late final ComicSimpleCategory categorySub;
+
+  /// Cached total image count for list layouts. 0 means "unknown".
+  ///
+  /// Lists fill this from the local image-count index when the data is built,
+  /// so the grid can render the count without per-tile async lookups.
+  int imageCount = 0;
 
   ComicSimple.fromJson(Map<String, dynamic> json) : super.fromJson(json) {
     category = ComicSimpleCategory.fromJson(
@@ -219,6 +226,7 @@ class ComicSimple extends ComicBasic {
         'ComicSimple.category_sub',
       ),
     );
+    imageCount = _toInt(json['image_count'] ?? 0);
   }
 
   @override
@@ -226,6 +234,9 @@ class ComicSimple extends ComicBasic {
     final _data = super.toJson();
     _data['category'] = category.toJson();
     _data['category_sub'] = categorySub.toJson();
+    if (imageCount > 0) {
+      _data['image_count'] = imageCount;
+    }
     return _data;
   }
 }

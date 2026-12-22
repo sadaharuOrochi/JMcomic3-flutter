@@ -143,6 +143,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
   static const _pausePoll = Duration(milliseconds: 700);
   static const _rescanAfter = Duration(minutes: 10);
   static const _retryDelay = Duration(seconds: 5);
+  static const _modeKey = 'fkIdleMode';
 
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
@@ -151,6 +152,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
   Timer? _timer;
   bool _attached = false;
   bool _running = false;
+  bool _modeRestored = false;
   FkIdleMode _mode = FkIdleMode.auto;
   bool _forceRun = false;
   bool _background = false;
@@ -207,6 +209,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     FkLocalFavorites.instance.revision.addListener(_onFavoritesChanged);
     _syncRows();
+    unawaited(_restoreMode());
     // Resolve the cache root so `_canRun` does not wait for a list page just
     // to learn where cached images live.
     unawaited(FkListCache.instance.init());
@@ -272,6 +275,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
     }
     final resumed = _mode == FkIdleMode.paused;
     _mode = mode;
+    unawaited(_persistMode());
     if (mode == FkIdleMode.paused) {
       _runToken++;
       _running = false;
@@ -321,6 +325,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _forceRun = true;
     if (_mode == FkIdleMode.paused) {
       _mode = FkIdleMode.auto;
+      unawaited(_persistMode());
     }
     _done = false;
     _doneAt = null;
@@ -330,12 +335,70 @@ class FkIdleBackfill with WidgetsBindingObserver {
   }
 
   /// Recomputes the preloaded image count of every favorite from the actual
-  /// cache contents, then rebuilds the task list.
+  /// cache contents, then updates the visible counts **in place**.
+  ///
+  /// Only the cached-image count is re-measured: the detail interface cache
+  /// (album/chapter payloads) is important solidified data and is never
+  /// cleared, and the scanned task list is not restarted.
   Future<void> refreshPreloadedCounts() async {
     await FkImageCacheIndex.instance.init();
     final ids = [for (final row in _rows) row.comicId];
     await FkImageCacheIndex.instance.recountComics(ids);
-    _restartScan();
+    var changed = false;
+    for (final row in _rows) {
+      if (FkComicImageCounts.instance.totalOf(row.comicId) <= 0) {
+        // Read-only hydration from the already cached detail payloads.
+        await FkComicImageCounts.instance.hydrateFromDetailCache(row.comicId);
+      }
+      final total = FkComicImageCounts.instance.totalOf(row.comicId);
+      if (total <= 0) {
+        continue;
+      }
+      final cached = FkImageCacheIndex.instance.preloadedOf(row.comicId);
+      row.total = total;
+      final required = total - cached;
+      row.required = required < 0 ? 0 : required;
+      if (row.required == 0) {
+        row.done = true;
+      }
+      changed = true;
+    }
+    if (changed) {
+      _favoritesDone = _rows.where((item) => item.done).length;
+      _bump();
+    }
+    _maybeRun();
+  }
+
+  /// Restores auto/resident/paused from the previous launch.
+  Future<void> _restoreMode() async {
+    try {
+      final raw = await methods.loadProperty(_modeKey);
+      switch (raw.trim().toLowerCase()) {
+        case 'resident':
+          _mode = FkIdleMode.resident;
+        case 'paused':
+          _mode = FkIdleMode.paused;
+        case 'auto':
+          _mode = FkIdleMode.auto;
+      }
+    } catch (error) {
+      debugPrient('idle mode restore failed: $error');
+    } finally {
+      _modeRestored = true;
+      _bump();
+      if (_attached) {
+        _maybeRun();
+      }
+    }
+  }
+
+  Future<void> _persistMode() async {
+    try {
+      await methods.saveProperty(_modeKey, _mode.name);
+    } catch (error) {
+      debugPrient('idle mode save failed: $error');
+    }
   }
 
   void _onFavoritesChanged() {
@@ -411,7 +474,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
   }
 
   void _maybeRun() {
-    if (!_attached || _running || _mode == FkIdleMode.paused) {
+    if (!_attached || !_modeRestored || _running || _mode == FkIdleMode.paused) {
       return;
     }
     if (_done) {

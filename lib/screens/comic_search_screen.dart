@@ -136,12 +136,14 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
                 context,
                 _identity,
                 onPickPage: _pagerController.jumpToPage,
-                onRefreshList: _pagerController.requestReload,
               ),
             ),
             FkTaskManagerButton(
-              onPressed: () =>
-                  showFkTaskManagerDialog(context, identity: _identity),
+              onPressed: () => showFkTaskManagerDialog(
+                context,
+                identity: _identity,
+                onRefreshList: _pagerController.requestReload,
+              ),
             ),
             const BrowserBottomSheetAction(),
           ],

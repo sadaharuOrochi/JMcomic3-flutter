@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/basic/entities.dart';
+import 'package:jmcomic3/fk_ext/images/fk_comic_image_counts.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
-import 'package:jmcomic3/screens/comic_info_screen.dart';
-import 'package:jmcomic3/screens/components/images.dart';
+import 'package:jmcomic3/screens/components/comic_pager.dart';
+import 'package:jmcomic3/screens/components/types.dart';
 
 import 'components/browser_bottom_sheet.dart';
 import 'components/right_click_pop.dart';
@@ -17,9 +19,9 @@ class ViewLogScreen extends StatefulWidget {
 }
 
 class _ViewLogScreenState extends State<ViewLogScreen> {
-  final Set<int> _selected = <int>{};
-  bool _deleting = false;
-  bool _selectionMode = false;
+  static const _pageSize = 30;
+
+  final ComicPagerController _pagerController = ComicPagerController();
 
   @override
   void initState() {
@@ -27,10 +29,23 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
     // Read the history as soon as the screen opens; a previous startup read may
     // have been skipped while the cache root was not yet authorized.
     unawaited(FkViewLog.instance.init());
+    FkViewLog.instance.revision.addListener(_onChanged);
   }
 
-  Future<void> _deleteSelected() async {
-    if (_deleting || _selected.isEmpty) return;
+  @override
+  void dispose() {
+    FkViewLog.instance.revision.removeListener(_onChanged);
+    _pagerController.dispose();
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _confirmDelete(int comicId, String name) async {
     final l10n = context.l10n;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -38,8 +53,8 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
         title: Text(l10n.tr('删除浏览记录', en: 'Delete history')),
         content: Text(
           l10n.tr(
-            '将删除所选 ${_selected.length} 条浏览记录，确定继续？',
-            en: 'Delete ${_selected.length} selected history entries?',
+            '删除「${name.isEmpty ? 'ID $comicId' : name}」的浏览记录？',
+            en: 'Delete the history entry for "${name.isEmpty ? 'ID $comicId' : name}"?',
           ),
         ),
         actions: [
@@ -54,15 +69,107 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    final ids = _selected.toList(growable: false);
-    setState(() => _deleting = true);
-    try {
-      await FkViewLog.instance.removeMany(ids);
-      _selected.clear();
-      if (mounted) setState(() => _selectionMode = false);
-    } finally {
-      if (mounted) setState(() => _deleting = false);
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    await FkViewLog.instance.remove(comicId);
+    if (mounted) {
+      _pagerController.requestReload();
+    }
+  }
+
+  /// Multi-select batch delete opened from the top bar.
+  Future<void> _showBatchDelete() async {
+    final l10n = context.l10n;
+    final entries = FkViewLog.instance.all;
+    if (entries.isEmpty) {
+      return;
+    }
+    final selected = <int>{};
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final allSelected =
+              entries.isNotEmpty && selected.length == entries.length;
+          return AlertDialog(
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(l10n.tr('批量删除浏览记录', en: 'Delete history')),
+                ),
+                TextButton(
+                  onPressed: () => setDialogState(() {
+                    if (allSelected) {
+                      selected.clear();
+                    } else {
+                      selected.addAll(entries.map((entry) => entry.comic.id));
+                    }
+                  }),
+                  child: Text(
+                    allSelected
+                        ? l10n.tr('取消全选', en: 'Clear')
+                        : l10n.tr('全选', en: 'All'),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: entries.length,
+                  itemBuilder: (context, index) {
+                    final comic = entries[index].comic;
+                    return CheckboxListTile(
+                      dense: true,
+                      value: selected.contains(comic.id),
+                      title: Text(
+                        comic.name.isEmpty ? 'ID ${comic.id}' : comic.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onChanged: (value) => setDialogState(() {
+                        if (value == true) {
+                          selected.add(comic.id);
+                        } else {
+                          selected.remove(comic.id);
+                        }
+                      }),
+                    );
+                  },
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text(l10n.tr('取消', en: 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(true),
+                child: Text(
+                  l10n.tr(
+                    '删除所选（${selected.length}）',
+                    en: 'Delete (${selected.length})',
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true || selected.isEmpty || !mounted) {
+      return;
+    }
+    await FkViewLog.instance.removeMany(selected);
+    if (mounted) {
+      _pagerController.requestReload();
     }
   }
 
@@ -80,61 +187,11 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
           ValueListenableBuilder<int>(
             valueListenable: FkViewLog.instance.revision,
             builder: (context, _, _) {
-              final total = FkViewLog.instance.all.length;
-              final allSelected = total > 0 && _selected.length == total;
-              if (!_selectionMode) {
-                return IconButton(
-                  tooltip: l10n.tr('清理浏览记录', en: 'Manage history'),
-                  onPressed: total == 0
-                      ? null
-                      : () => setState(() => _selectionMode = true),
-                  icon: const Icon(Icons.delete_sweep_outlined),
-                );
-              }
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: allSelected
-                        ? l10n.tr('取消全选', en: 'Clear selection')
-                        : l10n.tr('全选', en: 'Select all'),
-                    onPressed: total == 0
-                        ? null
-                        : () => setState(() {
-                            if (allSelected) {
-                              _selected.clear();
-                            } else {
-                              _selected
-                                ..clear()
-                                ..addAll(
-                                  FkViewLog.instance.all.map(
-                                    (entry) => entry.comic.id,
-                                  ),
-                                );
-                            }
-                          }),
-                    icon: Icon(
-                      allSelected ? Icons.deselect : Icons.select_all,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: l10n.tr('删除所选', en: 'Delete selected'),
-                    onPressed: _deleting || _selected.isEmpty
-                        ? null
-                        : _deleteSelected,
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                  IconButton(
-                    tooltip: l10n.tr('取消', en: 'Cancel'),
-                    onPressed: _deleting
-                        ? null
-                        : () => setState(() {
-                            _selectionMode = false;
-                            _selected.clear();
-                          }),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
+              final empty = FkViewLog.instance.all.isEmpty;
+              return IconButton(
+                tooltip: l10n.tr('批量删除', en: 'Batch delete'),
+                onPressed: empty ? null : _showBatchDelete,
+                icon: const Icon(Icons.delete_sweep_outlined),
               );
             },
           ),
@@ -152,9 +209,6 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
                 return const Center(child: CircularProgressIndicator());
               }
               final entries = FkViewLog.instance.all;
-              _selected.removeWhere(
-                (id) => !entries.any((entry) => entry.comic.id == id),
-              );
               if (entries.isEmpty) {
                 return Center(
                   child: Text(
@@ -163,64 +217,36 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
                   ),
                 );
               }
-              return ListView.builder(
-                itemCount: entries.length,
-                itemBuilder: (context, index) {
-                  final entry = entries[index];
-                  final comic = entry.comic;
-                  final cover = ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: JM3x4Cover(
-                      comicId: comic.id,
-                      width: 48,
-                      height: 64,
-                    ),
-                  );
-                  final title = Text(
-                    comic.name.isEmpty ? 'ID ${comic.id}' : comic.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  );
-                  final subtitle = Text(
-                    'ID ${comic.id} · ${_time(entry.time)}\n'
-                    '${l10n.tr('章节', en: 'Chapter')} ${entry.chapterId} · '
-                    '${l10n.tr('第 ${entry.page + 1} 页', en: 'Page ${entry.page + 1}')}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  );
-                  void open() {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => ComicInfoScreen(comic.id, comic),
-                      ),
-                    );
+              return ComicPager(
+                key: const ValueKey('view-log-pager'),
+                controller: _pagerController,
+                showImageCount: false,
+                longPressMenuItems: [
+                  ComicLongPressMenuItem(
+                    l10n.tr('删除记录', en: 'Delete record'),
+                    (comic) => _confirmDelete(comic.id, comic.name),
+                  ),
+                ],
+                onPage: (int page) async {
+                  final all = FkViewLog.instance.all;
+                  final from = (page - 1) * _pageSize;
+                  final to = from + _pageSize;
+                  final comics = <ComicSimple>[];
+                  for (var index = from;
+                      index < to && index < all.length;
+                      index++) {
+                    final comic = all[index].comic;
+                    if (comic.imageCount <= 0) {
+                      comic.imageCount = FkComicImageCounts.instance.totalOf(
+                        comic.id,
+                      );
+                    }
+                    comics.add(comic);
                   }
-
-                  if (!_selectionMode) {
-                    return ListTile(
-                      leading: cover,
-                      title: title,
-                      subtitle: subtitle,
-                      isThreeLine: true,
-                      onTap: open,
-                      trailing: const Icon(Icons.chevron_right),
-                    );
-                  }
-                  return CheckboxListTile(
-                    value: _selected.contains(comic.id),
-                    onChanged: _deleting
-                        ? null
-                        : (value) => setState(() {
-                            if (value == true) {
-                              _selected.add(comic.id);
-                            } else {
-                              _selected.remove(comic.id);
-                            }
-                          }),
-                    controlAffinity: ListTileControlAffinity.leading,
-                    secondary: cover,
-                    title: title,
-                    subtitle: subtitle,
-                    isThreeLine: true,
+                  return InnerComicPage(
+                    total: all.length,
+                    pageSize: _pageSize,
+                    list: comics,
                   );
                 },
               );
@@ -229,15 +255,5 @@ class _ViewLogScreenState extends State<ViewLogScreen> {
         ),
       ),
     );
-  }
-
-  String _time(int seconds) {
-    if (seconds <= 0) {
-      return '—';
-    }
-    final at = DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
-    String two(int value) => value.toString().padLeft(2, '0');
-    return '${at.year}-${two(at.month)}-${two(at.day)} '
-        '${two(at.hour)}:${two(at.minute)}';
   }
 }

@@ -397,7 +397,7 @@ class _ComicListState extends State<ComicList> {
                   Positioned(
                     top: compact ? 4 : 6,
                     right: compact ? 4 : 6,
-                    child: _imageCountBadge(comic.id, compact: compact),
+                    child: _imageCountBadge(comic, compact: compact),
                   )
                 else if (favorite)
                   Positioned(
@@ -448,13 +448,13 @@ class _ComicListState extends State<ComicList> {
     );
   }
 
-  Widget _imageCountBadge(int comicId, {required bool compact}) {
-    final total = FkComicImageCounts.instance.totalOf(comicId);
+  Widget _imageCountBadge(ComicBasic comic, {required bool compact}) {
+    // Prefer the count carried by the list payload; fall back to the local
+    // count index synchronously. Never kick off per-tile async lookups here:
+    // that was the source of the visible count delay in favorites.
+    var total = comic is ComicSimple ? comic.imageCount : 0;
     if (total <= 0) {
-      // Detail payloads cached by earlier visits already know the count.
-      unawaited(
-        FkComicImageCounts.instance.hydrateFromDetailCache(comicId),
-      );
+      total = FkComicImageCounts.instance.totalOf(comic.id);
     }
     final label = total > 0 ? '${total}P' : '--P';
     return Container(

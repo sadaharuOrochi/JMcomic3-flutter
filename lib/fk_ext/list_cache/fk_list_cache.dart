@@ -68,6 +68,7 @@ class FkListCache {
   ValueNotifier<int> get revision => store.revision;
 
   final Map<String, int> _active = {};
+  final Set<String> _pausedLists = <String>{};
   final Map<String, Completer<void>> _progress = {};
   int _token = 0;
   bool _disposed = false;
@@ -391,9 +392,31 @@ class FkListCache {
     store.markControlPage(store.slot(identity), page);
   }
 
+  /// True while the user paused [identity]'s data preload. A paused list does
+  /// not restart on its own (including from scroll-triggered requests) until
+  /// [continuePreload] is called.
+  bool preloadPaused(FkListIdentity identity) =>
+      _pausedLists.contains(identity.key);
+
+  /// Pauses the current list preload and cancels the in-flight request so no
+  /// more files are written. Used before a forced app exit.
+  void pausePreload(FkListIdentity identity) {
+    final key = identity.key;
+    _pausedLists.add(key);
+    _cancelKey(key);
+    final slot = store.peek(identity);
+    if (slot != null) {
+      slot.preload.stopReason = '已暂停';
+    }
+    store.revision.value++;
+  }
+
   /// Starts the background fill if it is not already running for [identity].
   void ensurePreload(FkListIdentity identity, {int? pages, int? fromPage}) {
     if (_disposed) {
+      return;
+    }
+    if (_pausedLists.contains(identity.key)) {
       return;
     }
     // Never start a network fill while the cache root is unavailable: the run
@@ -425,6 +448,7 @@ class FkListCache {
   /// Continues from the highest cached page, leaving the already cached data
   /// untouched. Restarting a preload never clears the pages already on disk.
   void continuePreload(FkListIdentity identity) {
+    _pausedLists.remove(identity.key);
     final slot = store.peek(identity);
     var startPage = 1;
     if (slot != null) {
@@ -568,6 +592,7 @@ class FkListCache {
   /// Stops the run for [identity] and forgets its cached data.
   Future<void> invalidate(FkListIdentity identity) async {
     _cancel(identity);
+    _pausedLists.remove(identity.key);
     final slot = store.peek(identity);
     if (slot != null) {
       slot.preload.reset();
@@ -580,6 +605,7 @@ class FkListCache {
   /// Drops every list; called whenever the app clears its response caches.
   void clearAll() {
     _active.clear();
+    _pausedLists.clear();
     for (final completer in _progress.values) {
       if (!completer.isCompleted) {
         completer.complete();
@@ -912,28 +938,36 @@ class FkListCache {
         }
       }
       if (firstMissing == null) {
-        preload.stopReason = '全部已缓存';
-        // Data is fully cached, but cover images may not be; fill them now.
-        for (var page = 1; page <= pages; page++) {
-          _enqueueCoversForCachedPage(slot, page);
-        }
-        return;
+        // Everything inside the window is cached, but the list itself may
+        // still have uncached pages further on. Walk from page 1 so covers are
+        // filled in and continue past the window until the list ends.
+        firstMissing = 1;
       }
       final startPage = firstMissing;
-      final endPage = startPage + pages - 1;
-      preload.targetPage = endPage;
-      for (var page = startPage; page <= endPage; page++) {
-        if (!_isActive(key, token)) {
-          return;
-        }
+      preload.targetPage = startPage + pages - 1;
+      // The current list keeps preloading until it is complete: a failed page
+      // is retried in place and, once a window is done, the run continues with
+      // the next pages instead of stopping and requiring a manual retry.
+      var page = startPage;
+      while (_isActive(key, token)) {
         if (slot.total > 0 && (page - 1) * slot.pageSize >= slot.total) {
           preload.stopReason = '已到列表末尾';
           return;
+        }
+        if (page > preload.targetPage) {
+          preload.targetPage = page + pages - 1;
+          store.revision.value++;
         }
         if (store.coversFullPage(slot, page)) {
           // The page data is solidified, but its cover images may still be
           // missing from cache A after a restart.
           _enqueueCoversForCachedPage(slot, page);
+          final length = slot.pageLengths[page];
+          if (length == 0) {
+            preload.stopReason = '已到列表末尾';
+            return;
+          }
+          page++;
           continue;
         }
         final delivered = await _fetchPage(identity, slot, page, token);
@@ -941,16 +975,32 @@ class FkListCache {
           return;
         }
         if (!delivered) {
-          // Pages are cached as contiguous runs, so a hole in the middle would
-          // make every later page unreachable from the pager. Stop here and let
-          // the next request restart the run.
-          preload.stopReason = '第 $page 页连续 $fkMaxRetries 次请求失败，已停止';
-          return;
+          // Pages are cached as contiguous runs, so jumping over a hole would
+          // make every later page unreachable. Keep the run alive and retry the
+          // same page after the configured retry interval.
+          preload.stopReason = '第 $page 页请求失败，正在重试';
+          store.revision.value++;
+          final waited = await _sleep(
+            Duration(seconds: currentFkPreloadRetryIntervalSeconds()),
+            key,
+            token,
+            preload,
+          );
+          if (!waited) {
+            return;
+          }
+          continue;
         }
         preload.succeeded++;
         preload.currentPage = page;
         _signal(key);
         store.revision.value++;
+        final length = slot.pageLengths[page];
+        if (length == 0) {
+          preload.stopReason = '已到列表末尾';
+          return;
+        }
+        page++;
         final waited = await _sleep(
           Duration(seconds: currentFkPreloadIntervalSeconds()),
           key,
@@ -960,9 +1010,6 @@ class FkListCache {
         if (!waited) {
           return;
         }
-      }
-      if (_isActive(key, token)) {
-        preload.stopReason = '已完成 $pages 页预加载';
       }
     } catch (e, st) {
       debugPrient('FkListCache preload crashed: $e\n$st');
@@ -999,6 +1046,11 @@ class FkListCache {
         final response = await _call(identity, page);
         preload.requestStartedAt = null;
         preload.requestingPage = 0;
+        if (!_isActive(key, token)) {
+          // Paused/cancelled while the request was in flight: do not write the
+          // late payload, so a user-initiated pause really stops disk writes.
+          return false;
+        }
         final elapsed = DateTime.now().difference(started).inMilliseconds;
         preload.addLog(
           FkRequestLogEntry(

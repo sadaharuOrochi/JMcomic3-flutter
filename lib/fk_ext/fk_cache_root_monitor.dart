@@ -30,7 +30,7 @@ class FkCacheRootMonitor {
 
   static final FkCacheRootMonitor instance = FkCacheRootMonitor._();
 
-  static const _checkInterval = Duration(seconds: 30);
+  static const _checkInterval = Duration(seconds: 10);
   static const _noticeInterval = Duration(minutes: 2);
 
   /// Bumped when access recovers or the root is reconfigured. List pagers use

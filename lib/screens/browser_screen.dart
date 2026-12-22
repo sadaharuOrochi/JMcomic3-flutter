@@ -236,8 +236,11 @@ class _BrowserScreenState extends State<BrowserScreen>
           const FkCachePermissionButton(),
           _buildDebugButton(context),
           FkTaskManagerButton(
-            onPressed: () =>
-                showFkTaskManagerDialog(context, identity: _identity),
+            onPressed: () => showFkTaskManagerDialog(
+              context,
+              identity: _identity,
+              onRefreshList: _pagerController.requestReload,
+            ),
           ),
           IconButton(
             tooltip: l10n.weekMustSee,
@@ -545,7 +548,6 @@ class _BrowserScreenState extends State<BrowserScreen>
         context,
         _identity,
         onPickPage: _pagerController.jumpToPage,
-        onRefreshList: _pagerController.requestReload,
       ),
     );
   }

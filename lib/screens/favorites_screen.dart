@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
@@ -5,6 +7,9 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/configs/pager_column_number.dart';
+import 'package:jmcomic3/fk_ext/images/fk_comic_image_counts.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_button.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_dialog.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/comic_pager.dart';
 
@@ -110,6 +115,9 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       appBar: AppBar(
         title: Text(context.l10n.favorites),
         actions: [
+          FkTaskManagerButton(
+            onPressed: () => showFkTaskManagerDialog(context),
+          ),
           IconButton(
             onPressed: () async {
               await chooseFavoritesColumnCount(context);
@@ -149,6 +157,23 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                       page,
                       _sort,
                     );
+                    // Carry the known image count with the list payload so the
+                    // grid can render it immediately instead of doing async
+                    // per-tile lookups.
+                    for (final comic in response.list) {
+                      if (comic.imageCount <= 0) {
+                        comic.imageCount = FkComicImageCounts.instance.totalOf(
+                          comic.id,
+                        );
+                        if (comic.imageCount <= 0) {
+                          unawaited(
+                            FkComicImageCounts.instance.hydrateFromDetailCache(
+                              comic.id,
+                            ),
+                          );
+                        }
+                      }
+                    }
                     if (mounted) {
                       setState(() {
                         favData = response.folderList;

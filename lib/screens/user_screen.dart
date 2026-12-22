@@ -3,15 +3,12 @@ import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/about_screen.dart';
 import 'package:jmcomic3/screens/components/avatar.dart';
-import 'package:jmcomic3/screens/pro_oh_screen.dart';
-import 'package:jmcomic3/screens/pro_screen.dart';
 import 'package:jmcomic3/screens/components/recommend_links_panel.dart';
 import 'package:jmcomic3/screens/settings_screen.dart';
 import 'package:jmcomic3/screens/view_log_screen.dart';
 
 import '../basic/platform.dart';
 import '../configs/daily_sign.dart';
-import '../configs/is_pro.dart';
 import '../configs/theme.dart';
 import 'components/badge.dart';
 import 'components/fk_cache_permission_button.dart';
@@ -36,7 +33,6 @@ class _UserScreenState extends State<UserScreen>
   @override
   void initState() {
     loginEvent.subscribe(_setState);
-    proEvent.subscribe(_setState);
     dailySignEvent.subscribe(_setState);
     super.initState();
   }
@@ -44,7 +40,6 @@ class _UserScreenState extends State<UserScreen>
   @override
   void dispose() {
     loginEvent.unsubscribe(_setState);
-    proEvent.unsubscribe(_setState);
     dailySignEvent.unsubscribe(_setState);
     super.dispose();
   }
@@ -64,7 +59,6 @@ class _UserScreenState extends State<UserScreen>
         actions: [
           const FkCachePermissionButton(),
           if (MediaQuery.sizeOf(context).width < 600) ...[
-            _buildProIcon(),
             _buildSettingsIcon(),
             if (normalPlatform) _buildAboutIcon(),
           ],
@@ -1017,26 +1011,9 @@ class _UserScreenState extends State<UserScreen>
     );
   }
 
-  Widget _buildProIcon() {
-    return IconButton(
-      style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
-      tooltip: context.l10n.tr('Pro 会员', en: 'Pro membership'),
-      onPressed: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) =>
-              normalPlatform ? const ProScreen() : const ProOhScreen(),
-        ),
-      ),
-      icon: Icon(
-        hasProAccess ? Icons.offline_bolt : Icons.offline_bolt_outlined,
-      ),
-    );
-  }
-
   Widget _buildUtilityGroup() {
     final colors = Theme.of(context).colorScheme;
     final items = <Widget>[
-      _buildProIcon(),
       _buildSettingsIcon(),
       if (normalPlatform) _buildAboutIcon(),
     ];

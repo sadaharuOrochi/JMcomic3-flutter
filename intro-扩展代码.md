@@ -9,7 +9,7 @@
   - 所有网络请求仍只走 `MethodChannel('methods')`（经 `lib/basic/methods.dart`）。
   - UI 一律 `package:material_ui/material_ui.dart`（`legacy_material_boundary.dart` 除外）。
   - 缓存是**固化用户数据**：不自动清理，只能手动删除。
-  - 当前为游客模式：不登录、不走登录接口；收藏/浏览记录等本地实现。
+  - 当前为游客模式：不登录、不走登录接口；收藏/浏览记录等本地实现。书架页保留游客模式/登录区，仅顶栏不再显示发电/Pro 图标。
 
 ---
 
@@ -20,17 +20,17 @@
 | 主目录 / 缓存主目录 | 全部缓存的根，可在设置项「缓存主目录」中选择目录或恢复默认（`fkCacheRoot`）。默认：Android 为应用私有数据目录 `getFilesDir()`（`/data/user/0/act.fk.jmc/files`，运行时由原生 `androidAppCacheRoot` 解析），Windows 为 `d:/script/data/JMC`。**严格使用配置目录，不静默回退**到默认/临时目录；路径为空或不可写时显式失败并上报真实错误。 | `configs/fk_cache_root.dart`、`configs/fk_cache_root_setting.dart` |
 | 下载目录 | 后端下载/导出/备份目录，由“下载目录”设置控制，不决定缓存位置。 | `configs/download_and_export_to.dart` |
 | 列表缓存 | 浏览/搜索/MY_TAG 的分页数据，按列表身份分文件保存。 | `fk_ext/list_cache/fk_list_cache.dart` |
-| 列表接口预加载 | 只服务当前列表：逐页调用 `comics` / `comic_search` 补齐分页；已缓存页不重抓。进入新列表/详情会停止旧任务。 | `fk_ext/list_cache/fk_list_cache.dart` `_run` |
+| 列表接口预加载 | 只服务当前列表：逐页调用 `comics` / `comic_search` 补齐分页；已缓存页不重抓。进入新列表/详情会停止旧任务。**当前列表未加载完成时会持续执行**：失败页原地重试，跑完一个窗口自动接着下一页，直到列表末尾或任务被暂停/停止。 | `fk_ext/list_cache/fk_list_cache.dart` `_run` |
 | 更新检查 | 每次启动每个列表首次打开时，仅走网络拉第 1 页，比较旧缓存；有更新则提醒并向后补齐到与旧缓存重叠；新增条目的封面同时入队。 | 同上 `_checkListUpdates` |
 | 列表图片预加载 | 只处理当前列表：扫描全部已缓存条目的缺失 3x4 封面，加上新页/更新页封面，带并发/重试/失败重试/重新扫描。 | 同上 `scanListCovers/_enqueueCovers/_pumpCovers` |
-| 任务管理 | 列表页/详情页顶栏入口：查看预加载任务（数据/图片进度、重试）与空闲任务（收藏列表、需要/本次/失败、开始/暂停、进度条）。 | `fk_ext/tasks/fk_task_manager*.dart` |
-| 空闲任务 | 只预加载收藏的详情图片；没有预加载任务在执行或应用切后台时自动运行；每本收藏显示需要/本次加载/失败 + 绿/红进度条，支持开始、暂停；开始不改变列表顺序。 | `fk_ext/images/fk_idle_backfill.dart` |
+| 任务管理 | 列表页/详情页顶栏入口：查看预加载任务（数据/图片进度、继续/暂停预加载、刷新列表）与空闲任务（收藏列表、需要/本次/失败、开始/暂停、进度条）。列表数据预加载不再提供“重试数据预加载”，未完成会持续执行；可手动暂停，暂停后不再请求或写入文件。 | `fk_ext/tasks/fk_task_manager*.dart` |
+| 空闲任务 | 只预加载收藏的详情图片；没有预加载任务在执行或应用切后台时自动运行；每本收藏显示需要/本次加载/失败 + 绿/红进度条，支持开始、暂停；开始不改变列表顺序。「刷新统计」只重新测量磁盘上已缓存的图片数量并原地更新统计，不清除详情接口缓存、不重扫详情数据。 | `fk_ext/images/fk_idle_backfill.dart` |
 | 屏蔽 | 列表长按封面永久屏蔽，写入 `block.bin`；列表/浏览记录/详情缓存均过滤。 | `fk_ext/local/fk_block_list.dart` |
 | 接口缓存 / 数据缓存 | 只读数据接口 JSON 落盘缓存，分 `api_list` / `api_detail` / `api_other`。 | `fk_ext/data/fk_data_cache.dart` |
-| 固化缓存 | 不自动淘汰；会话内保持快照，后台刷新只写磁盘，下次启动生效（强制刷新例外）。 | 同上 `_refresh` |
+| 固化缓存 | **所有数据缓存与图片缓存都是重要的固化用户数据**：不自动淘汰、不因刷新统计/重试而删除；会话内保持快照，后台刷新只写磁盘，下次启动生效（强制刷新例外）。只能由用户在缓存管理或图片缓存页手动删除。 | 同上 `_refresh` |
 | 图片缓存 A | 统一图片缓存，存解码前字节，后缀 `.jmc`，带 `.nomedia`；`data/list` 列表封面、`data/detail` 页图、`data/avatar` 头像。 | `fk_ext/images/fk_image_cache.dart` |
 | 缓存列表 / 详情缓存 | 按漫画统计图片/详情缓存并批量删除；索引 `data/fkImageCacheIndex.bin`。 | `fk_ext/images/fk_image_cache_index.dart` |
-| 浏览记录 | 本地历史，打开详情即记录，阅读器更新页码；`view_log.bin`。 | `fk_ext/local/fk_view_log.dart` |
+| 浏览记录 | 本地历史，打开详情即记录，阅读器更新页码；`view_log.bin`。浏览记录页与收藏列表同一网格布局，长按条目可删除该条记录。 | `fk_ext/local/fk_view_log.dart` |
 | 本地收藏 | 游客收藏夹，`favorites.bin`。 | `fk_ext/local/fk_local_favorites.dart` |
 | MY_TAG | 自定义标签，默认插在系统分类前，位置可配；点击走搜索接口；`my_tags.bin`。 | `fk_ext/local/fk_my_tags.dart`、`configs/my_tag_insert_index.dart` |
 | 搜索历史 | 本地历史，离线可用；“板块”仍来自 `categories` 的 `blocks`。 | `fk_ext/search/fk_search_history.dart` |
@@ -72,8 +72,8 @@
 - 失败上报：统一走 `FkCacheAlerts.instance.report` / `reportFkCacheRootFailure` / `reportFkCacheStoreFailure`（附带 path、error、location、stack）。`AppScreen` 监听告警流：默认顶层 toast；开启调试开关后错误改为**可复制诊断弹窗**（`screens/components/fk_cache_alert_dialog.dart`，点击复制路径、代码定位、错误明细、堆栈）。在 `configs/fk_cache_debug.dart` 中有设置开关「缓存目录异常调试弹窗」（属性 `fkCacheDebugDialog`，默认关）。各 store 的 `_persist` / 读写失败也都带真实异常与代码定位上报。
 - 目录解析失败不永久缓存：失败结果仅缓存 1s；`resetAll` / `invalidateFkCacheRoot` 会清空全局结果。权限/目录恢复后无需重启即可继续；读操作不弹系统授权页。
 - 导入/导出：`preload_settings_screen.dart` 的“导入数据 / 导出数据”通过 `importFkCacheFrom` / `exportFkCacheTo` 整树复制并**覆盖同名文件**（`fk_ext/fk_cache_transfer.dart`），导入后 `FkCacheRootMonitor.instance.reconfigure()`。
-- 权限监控：`fk_ext/fk_cache_root_monitor.dart` 每 30s 检查一次主目录可写性，并在应用回前台时检查；不可写时 2 分钟节流上报（真实 path/error/location/stack）。调试开关开时错误以可复制弹窗展示（`AppScreen._onCacheAlert`），关时顶层 toast；弹窗打开期间仅保留最新待显示错误。状态通过 `revision` 与 `writableNotifier` 通知 UI；恢复或切换根后 `reconfigure()` 重置 `FkListDisk`/`FkImageCache`/`FkDataCache`/`FkListCache`、重载本地数据并通知列表分页器自动重试，不再停留在 “Error, tap to retry”。
-- 设置项「缓存主目录」：位于设置页“系统与应用”分组第一位（`configs/fk_cache_root_setting.dart`）。显示当前生效目录（自定义/默认说明、不可写时红色 `folder_off` 图标）；点击弹出列表选择「选择新的缓存目录…」或（已有自定义时）「恢复默认缓存目录（应用目录）」。选择新目录后先用 `probeFkCacheRootCandidate` 真实写入探测；不可写则**不保存、不提示成功**，通过告警上报真实错误；可写才 `setFkCacheRoot`（保存失败回滚并 rethrow），再 `FkCacheRootMonitor.reconfigure()`，成功 toast「缓存主目录已更新」。恢复默认走 `clearFkCacheRoot`。旧目录内容不迁移、不删除。
+- 权限监控：`fk_ext/fk_cache_root_monitor.dart` 每 10s 检查一次主目录可写性，并在应用回前台时检查；不可写时 2 分钟节流上报（真实 path/error/location/stack）。调试开关开时错误以可复制弹窗展示（`AppScreen._onCacheAlert`），关时顶层 toast；弹窗打开期间仅保留最新待显示错误。状态通过 `revision` 与 `writableNotifier` 通知 UI；恢复或切换根后 `reconfigure()` 重置 `FkListDisk`/`FkImageCache`/`FkDataCache`/`FkListCache`、重载本地数据并通知列表分页器自动重试，不再停留在 “Error, tap to retry”。
+- 设置项「缓存主目录」：位于书架「设置」页（`screens/preload_settings_screen.dart`，打开即见「缓存目录」分组）顶部（`configs/fk_cache_root_setting.dart`）。显示当前生效目录（自定义/默认说明、不可写时红色 `folder_off` 图标）；点击弹出列表选择「选择新的缓存目录…」或（已有自定义时）「恢复默认缓存目录（应用目录）」。选择新目录后先用 `probeFkCacheRootCandidate` 真实写入探测；不可写则**不保存、不提示成功**，通过告警上报真实错误；可写才 `setFkCacheRoot`（保存失败回滚并 rethrow），再 `FkCacheRootMonitor.reconfigure()`，成功 toast「缓存主目录已更新」。恢复默认走 `clearFkCacheRoot`。旧目录内容不迁移、不删除。
 - 导航栏状态按钮：缓存主目录不可写时，浏览/搜索/详情顶栏显示 `FkCachePermissionButton`（红色 `folder_off_outlined`）。点击不再申请任何存储权限：调试开关开启时先显示可复制诊断弹窗，再进入设置同款的选目录流程（`chooseCacheRoot`）；关闭时直接进入选目录流程。已移除 `fk_storage.dart`、`requestAndroidStoragePermissions`、`openAppSettings`、“所有文件访问”提示及虚假的“缓存目录已更新”流程。
 - Android 选目录走原生 SAF（`androidPickDirectory`）：返回 tree URI 前 `takePersistableUriPermission`，再 `androidDirectoryPath` 解析为文件路径；`file_picker` 插件仅作为异常回退。应用以 `dart:io` 访问所选路径，`AndroidManifest.xml` 中 `MANAGE_EXTERNAL_STORAGE` 保留但前端不再主动申请。
 
@@ -85,7 +85,7 @@
 | --- | --- |
 | `fk_flags.dart` | `fkGuestOnly = true`，游客模式开关。 |
 | `fk_cache_alerts.dart` | 缓存目录/存储失败告警流（`FkCacheAlerts.instance.stream`，`report` / `reportFkCacheRootFailure` / `reportFkCacheStoreFailure`，带 path/error/location/stack）；`FkCacheAlert.diagnosticText()` 生成可复制诊断文本。 |
-| `fk_cache_root_monitor.dart` | 定时（30s）/回前台检查全局缓存主目录；不可写时 2 分钟节流上报；`revision` + `writableNotifier` 通知 UI；`reconfigure` 切换根后重置 store、重载数据并重试列表。 |
+| `fk_cache_root_monitor.dart` | 定时（10s）/回前台检查全局缓存主目录；不可写时 2 分钟节流上报；`revision` + `writableNotifier` 通知 UI；`reconfigure` 切换根后重置 store、重载数据并重试列表。 |
 | `fk_cache_root_access.dart` | 探测封装：`probeFkCacheRoot`（空路径走全局 `resolveFkCacheRoot`，否则走 `probeFkCacheRootCandidate`）、`currentFkCacheRootWritable`；与各 store 共享同一全局写入探针。 |
 | `fk_cache_transfer.dart` | 设置页/预加载设置“导入数据 / 导出数据”：整树复制并覆盖同名文件，开始/每秒进度/结束 toast；失败报真实 path/error/location/stack。 |
 | `fk_migrate.dart` | 旧布局 / 旧下载根 / home 回退目录迁移；使用全局 `resolveFkCacheRoot()` 结果，不可写则跳过并记日志。 |
@@ -99,7 +99,7 @@
 | `list_cache/fk_list_debug.dart` | 🐞 调试弹窗（控制/状态/数据）。 |
 | `list_cache/fk_list_debug_button.dart` | 显示当前页码 + 预加载旋转边框；列表页入口已移到顶部导航栏。 |
 | `tasks/fk_task_manager.dart` | 预加载任务协调：列表/详情互斥、详情章节图片预加载、详情数据/图片进度与失败重试。 |
-| `tasks/fk_task_manager_dialog.dart` | 任务管理弹窗：预加载任务进度/重试 + 空闲任务收藏列表/开始暂停/优先执行。 |
+| `tasks/fk_task_manager_dialog.dart` | 任务管理弹窗：预加载任务进度/继续/暂停 + 空闲任务收藏列表/开始暂停/优先执行。 |
 | `tasks/fk_task_manager_button.dart` | 列表页/详情页顶栏任务管理图标（运行中显示圆点）。 |
 | `data/fk_data_cache.dart` | 接口缓存（`api_*`）、会话快照、前缀删除、统计；目录走 `resolveFkCacheSubdirectory('data')`，写入/建目录失败上报真实原因。 |
 | `images/fk_image_cache.dart` | A 缓存、分目录、`.nomedia`、下载镜像、失败重试；根走 `resolveFkCacheSubdirectory('data')` / `probeFkCacheRootCandidate(override)`，不再自行写 `.fk_image_probe`。 |
@@ -125,8 +125,8 @@
 - `screens/components/comic_detail_header.dart`：标签全展开、简介限高+展开。
 - 列表收藏标记：网格模式封面右上角红色书签；信息模式卡片标题下红色「已收藏」；收藏变化即时刷新。**收藏列表**例外：网格右上角改为显示图片数量（`19P`/`--P`），信息模式改为图片数量行；数量来自空闲任务扫描到的总页数，下载元数据可作为回退。
 - `screens/cache_management_screen.dart`：缓存管理三标签页。
-- `screens/preload_settings_screen.dart`：预加载/缓存设置（导入数据/导出数据、预加载、图片大小等）；切换目录走全局写入探测，失败不保存。
-- `screens/settings_screen.dart`：设置页；“系统与应用”分组包含缓存主目录设置项与调试弹窗开关。
+- `screens/preload_settings_screen.dart`：书架「设置」页（导入数据/导出数据、缓存主目录、缓存目录调试弹窗、预加载、图片并发等）；详情图片大小选项已从该页隐藏。切换目录走全局写入探测，失败不保存。
+- `screens/settings_screen.dart`：设置页（顶栏齿轮）；缓存主目录与缓存目录调试弹窗已迁到书架「设置」页。
 - `screens/components/fk_cache_permission_button.dart`：缓存目录不可写时的顶栏状态按钮（红色 `folder_off_outlined`）；不再申请系统权限，调试开时先弹诊断框再进入 `chooseCacheRoot`。
 - `screens/components/fk_cache_alert_dialog.dart`：可复制诊断弹窗（路径/代码定位/错误明细/堆栈），点击弹窗内容或按钮复制。
 - `configs/fk_cache_root.dart`：全局唯一缓存根解析 + 写入探测（`resolveFkCacheRoot`、`resolveFkCacheSubdirectory`、`probeFkCacheRootCandidate`、`setFkCacheRoot`、`clearFkCacheRoot`、`invalidateFkCacheRoot`）。
@@ -158,9 +158,9 @@ Browser/Search ComicPager
 - 收藏列表图片数量：优先从详情接口缓存读取（`album` + 全部 `chapter` 的 `images` 累加，见 `FkComicImageCounts.hydrateFromDetailCache`；会尝试 `album|<id>|false|false` 等全部键形态），其次空闲扫描，最后下载元数据；仍未知才显示 `--P`。
 - 收藏列表列数独立（`favorites_column_number`），与浏览/搜索页的 `pager_column_number` 互不影响，收藏页顶栏提供列数选择。
 - 滚动到新页时 `page()` 把请求页传给引擎，突破“只预加载 20 页”的限制。
-- “继续预加载”/“重试数据预加载”从**当前最高已缓存页之后**开始，不清空已有分页缓存。
+- 当前列表的预加载会持续执行：失败页在原地按“失败重试间隔”重试，完成一个窗口后自动继续下一页，直到列表末尾或任务被暂停/停止；“重试数据预加载”按钮已移除。任务管理可手动「暂停预加载」：暂停会取消在途请求，之后不再自动补页或写入文件，避免强制退出时损坏缓存文件。
 - 跳页：目标页不在列表则加载并按页码排序插入；跳转期间暂停自动补页；滚动时优先补“当前可见页+1”的空缺页。
-- 调试弹窗“刷新列表”：**不清缓存**，只让分页器丢弃当前已显示的图片块，再用现有缓存重新加载第 1 页；无确认弹窗。
+- “继续预加载”与“刷新列表”已从 🐞 调试弹窗迁移到任务管理弹窗的列表数据预加载区域。「继续预加载」从当前最高已缓存页之后开始；「刷新列表」**不清缓存**，只让分页器丢弃当前已显示的图片块，再用现有缓存重新加载第 1 页；无确认弹窗。调试弹窗只保留「清除缓存」。
 
 ### 4.2 更新检查
 
@@ -185,11 +185,13 @@ Browser/Search ComicPager
 - 空闲任务只处理收藏的详情图片。三种模式（顶栏按钮循环切换）：**自动**（原逻辑：没有预加载任务在执行或应用在后台时运行）、**常驻**（不再检查空闲状态，只要缓存目录可写就运行）、**暂停**。从暂停恢复时会重新完整计算任务列表，算好后再上屏。
 - 空闲任务弹窗：每行标题前是 3x4 封面缩略图和 `[19P]` 总图片数（未知时 `[--P]`），随后是标题、总数/需要/本次/失败统计，以及按总图片数为长度的进度条（已缓存绿色、失败红色、剩余灰色）；点击文字进入对应详情页。每行“开始”立即执行该收藏但**不改变列表顺序**，且只重置任务统计、复用详情接口缓存（不清除 album/chapter 缓存）。失败/中途让出后再次处理会重新统计剩余缺失。
 - 空闲任务按顺序跑完一轮后，若仍有未完成或加载失败的条目，会等待约 5 秒后重新开始，直到所有收藏的图片全部加载完成。
-- 空闲任务计算加速：若某收藏的已知总数 ≤ `FkImageCacheIndex.preloadedOf`（详情页记录的已预加载张数），直接判定为已完整缓存，跳过 album/chapter 扫描；扫描过程中也会按章节回写已缓存张数。空闲任务弹窗的「刷新统计」按钮会对所有收藏重新按磁盘实际文件计算已预加载数量，然后重算列表。
-- 详情页图片预加载完成后若仍有失败图片，会自动每隔约 5 秒重试，直到本章图片全部缓存（无需手动点“重试失败图片”，手动按钮仍保留）。
+- 空闲任务计算加速：若某收藏的已知总数 ≤ `FkImageCacheIndex.preloadedOf`（详情页记录的已预加载张数），直接判定为已完整缓存，跳过 album/chapter 扫描；扫描过程中也会按章节回写已缓存张数。空闲任务弹窗的「刷新统计」只对所有收藏重新按磁盘实际文件计算已预加载数量并原地更新统计，**不清除详情接口缓存、不重扫详情数据**。自动模式正在计算/加载时也可随时切换到常驻或暂停。
+- 详情页图片预加载完成后若仍有失败图片，会自动每隔约 5 秒重新预加载，直到本章图片全部缓存；任务管理不再显示“重试失败图片”按钮。
 - 列表页/详情页顶栏任务管理图标：运行中显示小圆点；列表页调试按钮也移到顶栏，尺寸与其他图标一致。
 - 任务管理·列表页：
-  - 数据预加载：进度条（已处理页/目标页，红色为失败页），按钮顺序「检查更新 / 重试数据预加载」；「检查更新」无视“每启动一次”的默认限制重新比较首屏并补齐。
+  - 数据预加载：进度条（已处理页/目标页，红色为失败页），按钮顺序「检查更新 / 继续预加载 / 暂停预加载 / 刷新列表」；「检查更新」无视“每启动一次”的默认限制重新比较首屏并补齐。未完成会持续执行，不再提供“重试数据预加载”。
+  - 收藏列表顶栏也提供任务管理图标（无列表预加载身份时展示空闲任务）。
+  - 书架（个人中心）顶栏已移除发电/Pro 图标；游客模式/登录区保留。
   - 图片预加载：进度条（分母是**本次需要加载的图片数** = 已完成+失败+待处理+进行中），按钮「失败重试 / 重新加载」（重新加载即重新扫描缺失）。
 - 任务管理·空闲任务：只列出**本次启动后需要加载**或**本次启动中已加载完成**的条目；启动前就已完整缓存的收藏不再列出。
 
@@ -225,8 +227,8 @@ Browser/Search ComicPager
 - 大图模式（每行 1 张）：按图片真实宽高比满宽显示，`BoxFit.contain` 不裁切；通过 `onTrueSize` 记录尺寸。
 - **详情页图片只能由预加载任务下载**：`JMPageImage(cacheOnly: true)` 与查看器只查 cache A / 本地下载文件；缺失时显示“等待预加载”占位，任务进度变化后自动重试查缓存。禁止网格/查看器自行请求图片接口。
 - 进入详情由 `FkTaskManager.enterDetailTask` 接管；章节数据到货后调用 `updateDetailChapter`，先统计已缓存，再串行下载剩余图片并写入 A `data/detail/<章节id>/<sha>.jmc`。切章/离开详情会取消旧任务。
-- 底部：图片大小切换（大1 / 中图每行数 / 小图每行数）、开始/继续阅读、预加载状态（剩余/失败重试/已缓存数），数据来自任务管理器。
-- 顶栏任务管理图标可查看详情数据/图片进度并重试失败图片。
+- 底部：图片大小切换（大1 / 中图每行数 / 小图每行数）、开始/继续阅读。详情预加载进度移到顶栏，统一显示“已缓存数量/总数量”；失败图片由任务管理器自动重新预加载直到加载完成，因此顶栏和任务管理都不显示重试按钮。
+- 顶栏任务管理图标可查看详情数据/图片进度；失败图片自动重新预加载，不再提供手动重试按钮。
 - 详情页数据缓存额外记录“已预加载图片数量”：`FkImageCacheIndex` 按 `chapters[].cached` 保存每章已缓存张数，详情章节加载完成/预加载结束后自动按磁盘实际文件重算；顶栏「刷新预加载数量」按钮（`Icons.cached`）可重新测量本漫画全部章节并提示总数。
 - 收藏按钮不再等待 album 接口：本地 guest 收藏可直接用 `simple`/最小 payload 写入，album 返回后再补全元数据。
 - 阅读器批量预加载也使用章节 id（与详情页一致），避免写入错误的 A 缓存键；阅读器不受详情页“禁止自动下载”限制。
@@ -244,7 +246,7 @@ Browser/Search ComicPager
 
 ### 4.10 本地数据
 
-- 收藏、浏览记录：变更立即落盘，无防抖。
+- 收藏、浏览记录：变更立即落盘，无防抖。浏览记录页使用与收藏列表相同的网格布局，长按条目弹出「删除记录」，确认后删除该条历史并刷新列表。
 - 屏蔽：列表长按封面 → 确认 → 写入 `block.bin`（每行一个 id），立即从当前列表移除；之后列表 `FkListCache.page`、浏览记录 `FkViewLog.all`、详情缓存 `FkImageCacheIndex.buildList` 都过滤该 id，应用内不提供屏蔽管理入口。
 - 初始化自愈：收藏通过 `methods.favorites` 开页时 `await init()`；浏览记录页打开即 `init()` 并显示加载态（避免依赖启动时那一次读取）；标签在首页/标签管理打开时重试 `init()`；权限监控在根可写时自动 reload 尚未加载的 store。`my_tags.bin` 读取失败只提示、不覆盖原文件。
 - 搜索历史：本地优先展示，后台合并后端历史；长按单条删除。
@@ -287,18 +289,18 @@ Browser/Search ComicPager
 | 顶部状态展开 | `fkPagerStatusExpanded` | true |
 | 自定义标签插入位置 | `fkMyTagInsertIndex` | 0（0=第一个系统分类前，1=第二个前） |
 
-数字项均为手动输入（范围校验）。设置页按分组显示；“系统与应用”分组顶部为「缓存主目录」与「缓存目录异常调试弹窗」。
+数字项均为手动输入（范围校验）。设置页按分组显示；「缓存主目录」与「缓存目录异常调试弹窗」位于书架「设置」页顶部的「缓存目录」分组（`preload_settings_screen.dart`），顶栏齿轮设置页不再包含这两项。
 
 ---
 
 ## 6. 调试弹窗（🐞）与任务管理
 
 - 入口：列表页（浏览/搜索）顶部导航栏的页码圆环；详情页顶栏是任务管理图标。调试弹窗不再放在分类栏。
-- 控制：缓存页方框跳页；三个紧凑按钮同一行「清除缓存 / 刷新列表 / 继续预加载」。刷新列表**不清缓存**，只清空当前显示块并用缓存重载第 1 页，无确认弹窗。页码方框中只要该页有已收藏作品就整格红色高亮。
+- 控制：缓存页方框跳页；底部只保留「清除缓存」。页码方框中只要该页有已收藏作品就整格红色高亮。“继续预加载 / 刷新列表”已迁移到任务管理弹窗。
 - 状态：列表信息、段、预加载、当前列表图片（缺失/已缓存/本次新增/失败/进行中/待处理 + 重试/重新扫描）、空闲任务（收藏完成数、本次图片、失败、耗时、等待原因）、存储、最近请求。
 - 数据：接口缓存概况（无清空按钮）。
-- 任务管理弹窗：预加载任务（列表数据/图片或详情数据/图片的进度和重试）与空闲任务（收藏列表、需要/本次/失败、绿/红进度条、开始/暂停、点击文字进详情）。
-- 调试弹窗开关（设置·系统与应用「缓存目录异常调试弹窗」）：开 = 缓存目录错误用可复制诊断弹窗（路径 / 代码定位 / 错误明细 / 堆栈）；关（默认）= 顶层 toast。
+- 任务管理弹窗：预加载任务（列表数据/图片或详情数据/图片的进度；列表支持继续/暂停/刷新）与空闲任务（收藏列表、需要/本次/失败、绿/红进度条、开始/暂停、点击文字进详情）。
+- 调试弹窗开关（书架·设置「缓存目录异常调试弹窗」）：开 = 缓存目录错误用可复制诊断弹窗（路径 / 代码定位 / 错误明细 / 堆栈）；关（默认）= 顶层 toast。
 
 ---
 
