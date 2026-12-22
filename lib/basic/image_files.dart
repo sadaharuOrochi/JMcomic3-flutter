@@ -104,7 +104,7 @@ Future<String> cachedJm3x4CoverPath(int comicId, {bool forceRefresh = false}) {
         comicId,
         forceRefresh: forceRefresh,
       );
-      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+      return _storeAndConsume(key, path);
     },
     limit: _coverPathCacheLimit,
   );
@@ -130,7 +130,7 @@ Future<String> cachedJmSquareCoverPath(
         comicId,
         forceRefresh: forceRefresh,
       );
-      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+      return _storeAndConsume(key, path);
     },
     limit: _coverPathCacheLimit,
   );
@@ -150,10 +150,35 @@ Future<String> cachedPhotoPath(String photoName, {bool forceRefresh = false}) {
         if (hit != null) return hit;
       }
       final path = await methods.jmPhotoImage(photoName);
-      return await FkImageCache.instance.storeFromPath(key, path) ?? path;
+      return _storeAndConsume(key, path);
     },
     limit: _photoPathCacheLimit,
   );
+}
+
+/// Copies [sourcePath] into cache A and deletes the backend temp original, so
+/// covers/avatars are kept in a single copy inside the cache.
+Future<String> _storeAndConsume(String key, String sourcePath) async {
+  if (FkImageCache.instance.isCachePath(sourcePath)) {
+    return sourcePath;
+  }
+  final cachedPath = await FkImageCache.instance.storeFromPath(
+    key,
+    sourcePath,
+  );
+  if (cachedPath == null || cachedPath.isEmpty) {
+    return sourcePath;
+  }
+  try {
+    final source = File(sourcePath);
+    if (await source.exists() &&
+        !FkImageCache.instance.isCachePath(sourcePath)) {
+      await source.delete();
+    }
+  } catch (e) {
+    debugPrient('image source cleanup failed [$key]: $e');
+  }
+  return cachedPath;
 }
 
 /// Resolve online and offline pages through one local-only contract. The
@@ -199,7 +224,7 @@ Future<String> _cachedPageImagePath(
         final hit = await FkImageCache.instance.lookup(cacheKey);
         if (hit != null) return hit;
       }
-      final path = await _readerImageQueue.run(() {
+      return _readerImageQueue.run(() {
         Future<String> request() async => methods.jmPageImage(
           id,
           imageName,
@@ -211,32 +236,25 @@ Future<String> _cachedPageImagePath(
         // Check its lifetime when the operation starts, not only when enqueued.
         return readerSession?.run(request) ?? request();
       });
-      // Keep exactly one copy: move the backend's incidental file into cache A
-      // and delete the original. The bytes of A are the canonical source for
-      // every later read, so no duplicate temp/download file stays behind.
-      if (FkImageCache.instance.isCachePath(path)) {
-        return path;
-      }
-      final cachedPath = await FkImageCache.instance.storeFromPath(
-        cacheKey,
-        path,
-      );
-      if (cachedPath == null || cachedPath.isEmpty) {
-        return path;
-      }
-      try {
-        final source = File(path);
-        if (await source.exists() &&
-            !FkImageCache.instance.isCachePath(path)) {
-          await source.delete();
-        }
-      } catch (e) {
-        debugPrient('page image source cleanup failed [$cacheKey]: $e');
-      }
-      return cachedPath;
     },
     limit: _pageImagePathCacheLimit,
   );
+}
+
+/// Points the cached path lookup for [id]/[imageName] at [path] so later
+/// resolves use the cache-A file instead of a deleted backend temp file.
+void rememberPageImageCachePath(
+  int id,
+  String imageName,
+  String path, {
+  ReaderImageSession? readerSession,
+}) {
+  final normalized = path.trim();
+  if (normalized.isEmpty) {
+    return;
+  }
+  final key = _pageImageCacheKey(id, imageName, readerSession: readerSession);
+  _pageImagePathFutureCache[key] = Future<String>.value(normalized);
 }
 
 Future<Size> cachedPageImageTrueSize(

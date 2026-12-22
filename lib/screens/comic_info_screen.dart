@@ -81,6 +81,8 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   static const _contentWidth = 800.0;
   bool _favouriteLoading = false;
   bool _refreshing = false;
+  bool _refreshingPreloaded = false;
+  String _preloadSignature = '';
   bool _isDownloaded = false;
   int _selectedChapterId = 0;
   Future<ChapterResponse>? _chapterFuture;
@@ -188,6 +190,11 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         images: chapter.images,
         localPaths: Map<String, String>.from(locals),
       );
+      // Record how many of this chapter's images are already preloaded into
+      // cache A; the idle task reuses this count to skip full scans.
+      unawaited(
+        FkImageCacheIndex.instance.recountChapter(widget.comicId, chapter.id),
+      );
     }
     return chapter;
   }
@@ -260,7 +267,45 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     if (!mounted) {
       return;
     }
+    final detail = FkTaskManager.instance.detail;
+    if (!detail.running && detail.dataLoaded && detail.chapterId > 0) {
+      final signature = '${detail.chapterId}:${detail.cached}';
+      if (signature != _preloadSignature) {
+        _preloadSignature = signature;
+        unawaited(
+          FkImageCacheIndex.instance.recountChapter(
+            widget.comicId,
+            detail.chapterId,
+          ),
+        );
+      }
+    }
     setState(() => _imageRevision++);
+  }
+
+  Future<void> _refreshPreloadedCounts() async {
+    if (_refreshingPreloaded) {
+      return;
+    }
+    setState(() => _refreshingPreloaded = true);
+    try {
+      await FkImageCacheIndex.instance.init();
+      await FkImageCacheIndex.instance.recountComic(widget.comicId);
+      final preloaded = FkImageCacheIndex.instance.preloadedOf(widget.comicId);
+      if (mounted) {
+        defaultToast(
+          context,
+          context.l10n.tr(
+            '已更新预加载图片：$preloaded 张',
+            en: 'Preloaded images updated: $preloaded',
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) defaultToast(context, '$error');
+    } finally {
+      if (mounted) setState(() => _refreshingPreloaded = false);
+    }
   }
 
   Future<void> _initFavorite() async {
@@ -467,6 +512,14 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               ),
               actions: [
                 const FkCachePermissionButton(),
+                _navButton(
+                  Icons.cached,
+                  _refreshingPreloaded ? null : _refreshPreloadedCounts,
+                  context.l10n.tr(
+                    '刷新预加载图片数量',
+                    en: 'Refresh preloaded image count',
+                  ),
+                ),
                 FkTaskManagerButton(
                   onPressed: () => showFkTaskManagerDialog(context),
                 ),

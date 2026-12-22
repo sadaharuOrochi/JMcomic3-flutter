@@ -12,6 +12,7 @@ import '../tasks/fk_task_manager.dart';
 import 'fk_comic_image_counts.dart';
 import 'fk_image_activity.dart';
 import 'fk_image_cache.dart';
+import 'fk_image_cache_index.dart';
 
 /// How the idle task decides whether it may run.
 enum FkIdleMode {
@@ -328,6 +329,15 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _maybeRun();
   }
 
+  /// Recomputes the preloaded image count of every favorite from the actual
+  /// cache contents, then rebuilds the task list.
+  Future<void> refreshPreloadedCounts() async {
+    await FkImageCacheIndex.instance.init();
+    final ids = [for (final row in _rows) row.comicId];
+    await FkImageCacheIndex.instance.recountComics(ids);
+    _restartScan();
+  }
+
   void _onFavoritesChanged() {
     _syncRows();
   }
@@ -618,6 +628,23 @@ class FkIdleBackfill with WidgetsBindingObserver {
       row.scanned = true;
       return;
     }
+    // Fast path: when the recorded preloaded count already covers the known
+    // total, the favorite is fully cached and needs no album/chapter scan.
+    var knownTotal = FkComicImageCounts.instance.totalOf(row.comicId);
+    if (knownTotal <= 0) {
+      // Cheap first: learn the total from the detail payload cache if possible.
+      await FkComicImageCounts.instance.hydrateFromDetailCache(row.comicId);
+      knownTotal = FkComicImageCounts.instance.totalOf(row.comicId);
+    }
+    if (knownTotal > 0 &&
+        FkImageCacheIndex.instance.preloadedOf(row.comicId) >= knownTotal) {
+      row.total = knownTotal;
+      row.required = 0;
+      row.missing.clear();
+      row.done = true;
+      row.scanned = true;
+      return;
+    }
     final album = await methods.album(row.comicId);
     if (!_alive(token)) {
       return;
@@ -639,13 +666,20 @@ class FkIdleBackfill with WidgetsBindingObserver {
         return;
       }
       total += chapter.images.length;
+      var cachedInChapter = 0;
       for (final name in chapter.images) {
         final key = FkImageCache.pageKey(chapterId, name);
         if (await FkImageCache.instance.lookup(key) != null) {
+          cachedInChapter++;
           continue;
         }
         missing.add((chapterId: chapterId, name: name));
       }
+      FkImageCacheIndex.instance.rememberChapterPreloaded(
+        comicId: row.comicId,
+        chapterId: chapterId,
+        cached: cachedInChapter,
+      );
     }
     if (!_alive(token)) {
       return;

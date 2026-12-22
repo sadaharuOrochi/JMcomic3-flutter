@@ -569,6 +569,14 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
                   : Icon(_idleModeIcon(stats.mode), size: 18),
               label: Text(_idleModeLabel(context, stats.mode)),
             ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              onPressed: stats.computing
+                  ? null
+                  : () => unawaited(idle.refreshPreloadedCounts()),
+              icon: const Icon(Icons.refresh, size: 18),
+              label: Text(context.l10n.tr('刷新统计', en: 'Refresh')),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(

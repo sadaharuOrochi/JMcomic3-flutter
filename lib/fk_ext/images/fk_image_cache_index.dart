@@ -112,6 +112,76 @@ class FkImageCacheIndex {
   /// Total pages reported by download metadata, or 0 when unknown.
   int imageTotalOf(int comicId) => _comics[comicId]?.imageTotal ?? 0;
 
+  /// Images already preloaded into cache A for [comicId], summed over the
+  /// chapters this index knows about.
+  int preloadedOf(int comicId) => _comics[comicId]?.preloaded ?? 0;
+
+  int chapterPreloadedOf(int comicId, int chapterId) =>
+      _comics[comicId]?.chapterCached[chapterId] ?? 0;
+
+  /// Records how many images of one chapter are already in cache A. The detail
+  /// page fills this from the real cache contents so the idle task can skip a
+  /// full album/chapter scan for fully preloaded favorites.
+  void rememberChapterPreloaded({
+    required int comicId,
+    required int chapterId,
+    required int cached,
+  }) {
+    if (comicId <= 0 || chapterId <= 0) {
+      return;
+    }
+    final record = _comics.putIfAbsent(
+      comicId,
+      () => _ComicRecord(id: comicId),
+    );
+    final value = cached < 0 ? 0 : cached;
+    if (record.chapterCached[chapterId] == value) {
+      return;
+    }
+    record.chapterCached[chapterId] = value;
+    _saveSoon();
+    _bump();
+  }
+
+  /// Recounts one chapter by measuring the actual page cache folder.
+  Future<int> recountChapter(int comicId, int chapterId) async {
+    await init();
+    if (comicId <= 0 || chapterId <= 0) {
+      return 0;
+    }
+    final stats = await FkImageCache.instance.measure(['detail/$chapterId']);
+    rememberChapterPreloaded(
+      comicId: comicId,
+      chapterId: chapterId,
+      cached: stats.files,
+    );
+    return stats.files;
+  }
+
+  /// Recounts every chapter registered for [comicId].
+  Future<int> recountComic(int comicId) async {
+    await init();
+    final record = _comics[comicId];
+    if (record == null) {
+      return 0;
+    }
+    record.chapterCached.removeWhere(
+      (chapterId, _) => !record.chapters.contains(chapterId),
+    );
+    for (final chapter in record.chapters.toList(growable: false)) {
+      await recountChapter(comicId, chapter);
+    }
+    return record.preloaded;
+  }
+
+  Future<void> recountComics(Iterable<int> ids) async {
+    await init();
+    for (final id in ids.toList(growable: false)) {
+      await recountComic(id);
+    }
+  }
+
+
   /// Measures every registered comic against the current cache contents.
   Future<List<FkCachedComicInfo>> buildList() async {
     await init();
@@ -243,6 +313,16 @@ class FkImageCacheIndex {
                 }
               }
             }
+            final cached = item['cached'];
+            if (cached is Map) {
+              for (final entry in cached.entries) {
+                final chapterId = _intOf(entry.key);
+                final value = _intOf(entry.value);
+                if (chapterId > 0 && value > 0) {
+                  record.chapterCached[chapterId] = value;
+                }
+              }
+            }
             _comics[id] = record;
           }
         }
@@ -277,6 +357,10 @@ class FkImageCacheIndex {
               'name': record.name,
               'total': record.imageTotal,
               'chapters': record.chapters.toList(growable: false),
+              'cached': {
+                for (final entry in record.chapterCached.entries)
+                  '${entry.key}': entry.value,
+              },
             },
         ],
       };
@@ -312,5 +396,14 @@ class _ComicRecord {
   String name = '';
   int imageTotal = 0;
   final Set<int> chapters = <int>{};
+  final Map<int, int> chapterCached = <int, int>{};
+
+  int get preloaded {
+    var sum = 0;
+    for (final value in chapterCached.values) {
+      sum += value;
+    }
+    return sum;
+  }
 }
 

@@ -127,10 +127,39 @@ class PageImageProvider extends ImageProvider<PageImageProvider> {
       // Fire-and-forget: decoding must not wait for the copy, and an existing
       // entry is not rewritten on every read.
       final cacheKey = FkImageCache.pageKey(key.id, key.imageName);
+      // A supplied local path belongs to the user's download/import folder and
+      // must stay there; only backend temp files of online pages are removed so
+      // the disk keeps a single copy inside cache A.
+      final keepOriginal = key.localPath != null;
+      final sourcePath = path;
       unawaited(() async {
         final existing = await FkImageCache.instance.lookup(cacheKey);
-        if (existing == null) {
-          await FkImageCache.instance.storeBytes(cacheKey, bytes);
+        final cachedPath =
+            existing ??
+            await FkImageCache.instance.storeBytes(cacheKey, bytes);
+        if (cachedPath == null || cachedPath.isEmpty) {
+          return;
+        }
+        if (keepOriginal) {
+          return;
+        }
+        // Future resolves should hit cache A instead of the file we delete.
+        rememberPageImageCachePath(
+          key.id,
+          key.imageName,
+          cachedPath,
+          readerSession: key.readerSession,
+        );
+        // Give in-flight true-size reads of the temp path time to finish.
+        await Future<void>.delayed(const Duration(seconds: 15));
+        try {
+          final source = File(sourcePath);
+          if (await source.exists() &&
+              !FkImageCache.instance.isCachePath(sourcePath)) {
+            await source.delete();
+          }
+        } catch (e) {
+          debugPrient('page image source cleanup failed [$cacheKey]: $e');
         }
       }());
     }
