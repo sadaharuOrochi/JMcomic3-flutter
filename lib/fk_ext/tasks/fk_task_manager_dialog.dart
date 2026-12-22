@@ -234,6 +234,15 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           context,
           title: context.l10n.tr('数据预加载', en: 'Page data'),
           icon: Icons.cloud_download_outlined,
+          progress: _progressRatio(
+            done:
+                (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
+            failed: preload?.failed ?? 0,
+            total: _maxInt(
+              preload?.targetPage ?? 0,
+              (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
+            ),
+          ),
           lines: [
             dataState,
             context.l10n.tr(
@@ -243,6 +252,11 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             _updateCheckLine(context, update),
           ],
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => unawaited(cache.checkUpdatesNow(identity)),
+              icon: const Icon(Icons.update, size: 17),
+              label: Text(context.l10n.tr('检查更新', en: 'Check updates')),
+            ),
             OutlinedButton.icon(
               onPressed: () => cache.retryPreload(identity),
               icon: const Icon(Icons.replay, size: 17),
@@ -255,14 +269,23 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           context,
           title: context.l10n.tr('图片预加载', en: 'Cover images'),
           icon: Icons.image_outlined,
+          progress: _progressRatio(
+            done: covers.loaded,
+            failed: covers.failed,
+            total:
+                covers.loaded +
+                covers.failed +
+                covers.pending +
+                covers.active,
+          ),
           lines: [
             context.l10n.tr(
               '列表共 ${covers.totalEntries} 项 · 已缓存 ${covers.cachedFound} · 缺失 ${covers.missing}',
               en: '${covers.totalEntries} entries · ${covers.cachedFound} cached · ${covers.missing} missing',
             ),
             context.l10n.tr(
-              '本次新增 ${covers.loaded} · 失败 ${covers.failed} · 待处理 ${covers.pending} · 进行中 ${covers.active}',
-              en: '${covers.loaded} loaded · ${covers.failed} failed · ${covers.pending} pending · ${covers.active} active',
+              '本次需要 ${covers.loaded + covers.failed + covers.pending + covers.active} · 已完成 ${covers.loaded} · 失败 ${covers.failed} · 待处理 ${covers.pending} · 进行中 ${covers.active}',
+              en: '${covers.loaded + covers.failed + covers.pending + covers.active} needed · ${covers.loaded} done · ${covers.failed} failed · ${covers.pending} pending · ${covers.active} active',
             ),
             if (covers.scanning)
               context.l10n.tr('正在扫描列表缺失图片…', en: 'Scanning missing covers…'),
@@ -273,21 +296,70 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
                   ? () => cache.retryFailedCoverPrefetch(identity: identity)
                   : null,
               icon: const Icon(Icons.replay, size: 17),
-              label: Text(
-                context.l10n.tr(
-                  '重试失败图片（${covers.failed}）',
-                  en: 'Retry failed (${covers.failed})',
-                ),
-              ),
+              label: Text(context.l10n.tr('失败重试', en: 'Retry failed')),
             ),
             OutlinedButton.icon(
               onPressed: () => cache.scanListCovers(identity),
-              icon: const Icon(Icons.search, size: 17),
-              label: Text(context.l10n.tr('重新扫描缺失', en: 'Rescan missing')),
+              icon: const Icon(Icons.refresh, size: 17),
+              label: Text(context.l10n.tr('重新加载', en: 'Reload')),
             ),
           ],
         ),
       ],
+    );
+  }
+
+  int _maxInt(int a, int b) => a > b ? a : b;
+
+  /// Segmented progress: green = done, red = failed, grey = remaining.
+  Widget? _progressRatio({
+    required int done,
+    required int failed,
+    required int total,
+  }) {
+    if (total <= 0) {
+      return null;
+    }
+    final green = done.clamp(0, total).toInt();
+    final red = failed.clamp(0, total - green).toInt();
+    final grey = (total - green - red).clamp(0, total).toInt();
+    return _segmentedBar(green: green, red: red, grey: grey);
+  }
+
+  Widget _segmentedBar({
+    required int green,
+    required int red,
+    required int grey,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(3),
+        child: SizedBox(
+          height: 6,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (green > 0)
+                Expanded(
+                  flex: green,
+                  child: const ColoredBox(color: Color(0xFF2E7D32)),
+                ),
+              if (red > 0)
+                Expanded(
+                  flex: red,
+                  child: ColoredBox(color: scheme.error),
+                ),
+              if (grey > 0)
+                Expanded(
+                  flex: grey,
+                  child: ColoredBox(color: scheme.surfaceContainerHighest),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -415,6 +487,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     required IconData icon,
     required List<String> lines,
     required List<Widget> actions,
+    Widget? progress,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -441,6 +514,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             ],
           ),
           const SizedBox(height: 6),
+          if (progress != null) progress,
           for (final line in lines)
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
@@ -460,6 +534,10 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final idle = FkIdleBackfill.instance;
+    final visible = [
+      for (final favorite in stats.favorites)
+        if (_visibleIdle(favorite)) favorite,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -480,18 +558,17 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         const SizedBox(height: 8),
         Row(
           children: [
-            if (stats.pausedByUser || (!stats.running && !stats.waiting))
-              FilledButton.icon(
-                onPressed: idle.resume,
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: Text(context.l10n.tr('开始', en: 'Start')),
-              )
-            else
-              OutlinedButton.icon(
-                onPressed: idle.pause,
-                icon: const Icon(Icons.pause, size: 18),
-                label: Text(context.l10n.tr('暂停', en: 'Pause')),
-              ),
+            FilledButton.tonalIcon(
+              onPressed: stats.computing ? null : idle.cycleMode,
+              icon: stats.computing
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(_idleModeIcon(stats.mode), size: 18),
+              label: Text(_idleModeLabel(context, stats.mode)),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -534,16 +611,54 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           Text(stats.note, style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 10),
-        if (stats.favorites.isEmpty)
-          _emptyText(
-            context,
-            context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
-          )
-        else
-          for (final favorite in stats.favorites)
-            _favoriteRow(context, favorite, stats.priorityComicId),
+        if (!stats.computing)
+          if (visible.isEmpty)
+            _emptyText(
+              context,
+              context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
+            )
+          else
+            for (final favorite in visible)
+              _favoriteRow(context, favorite, stats.priorityComicId),
       ],
     );
+  }
+
+  String _idleModeLabel(BuildContext context, FkIdleMode mode) {
+    switch (mode) {
+      case FkIdleMode.auto:
+        return context.l10n.tr('自动', en: 'Auto');
+      case FkIdleMode.resident:
+        return context.l10n.tr('常驻', en: 'Always');
+      case FkIdleMode.paused:
+        return context.l10n.tr('暂停', en: 'Paused');
+    }
+  }
+
+  IconData _idleModeIcon(FkIdleMode mode) {
+    switch (mode) {
+      case FkIdleMode.auto:
+        return Icons.autorenew;
+      case FkIdleMode.resident:
+        return Icons.all_inclusive;
+      case FkIdleMode.paused:
+        return Icons.pause;
+    }
+  }
+
+  /// Only favorites that need loading in this launch, or that this launch
+  /// completed, are listed. Favorites that were already fully cached before
+  /// this launch are hidden.
+  bool _visibleIdle(FkIdleFavoriteStats favorite) {
+    if (favorite.scanning) {
+      return true;
+    }
+    if (!favorite.done) {
+      return true;
+    }
+    return favorite.required > 0 ||
+        favorite.loaded > 0 ||
+        favorite.failed > 0;
   }
 
   Widget _favoriteRow(

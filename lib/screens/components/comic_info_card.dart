@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/theme.dart';
@@ -46,6 +48,11 @@ class ComicInfoCard extends StatelessWidget {
     final imageTotal = showImageCount
         ? FkComicImageCounts.instance.totalOf(comic.id)
         : 0;
+    if (showImageCount && imageTotal <= 0) {
+      unawaited(
+        FkComicImageCounts.instance.hydrateFromDetailCache(comic.id),
+      );
+    }
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(

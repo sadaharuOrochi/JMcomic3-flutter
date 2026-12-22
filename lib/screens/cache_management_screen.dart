@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/image_cache_stats.dart';
 import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
+import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/comic_info_screen.dart';
 import 'package:jmcomic3/screens/comic_search_screen.dart';
@@ -236,6 +239,7 @@ class _DetailCacheTabState extends State<_DetailCacheTab> {
   @override
   void initState() {
     super.initState();
+    unawaited(FkLocalFavorites.instance.init());
     _load();
   }
 
@@ -270,6 +274,56 @@ class _DetailCacheTabState extends State<_DetailCacheTab> {
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: Text(l10n.tr('确定删除', en: 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await FkImageCacheIndex.instance.removeComics(ids);
+    if (mounted) {
+      setState(() {
+        _selected.clear();
+        _selectionMode = false;
+      });
+    }
+    await _load();
+  }
+
+  Future<void> _clearUncollected() async {
+    final l10n = context.l10n;
+    await FkLocalFavorites.instance.init();
+    final ids = [
+      for (final item in _items)
+        if (!FkLocalFavorites.instance.isFavorite(item.id)) item.id,
+    ];
+    if (ids.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            l10n.tr('没有未收藏的详情缓存', en: 'No uncollected detail cache'),
+          ),
+        ),
+      );
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.tr('清理未收藏缓存', en: 'Clear uncollected cache')),
+        content: Text(
+          l10n.tr(
+            '将删除 ${ids.length} 本未收藏漫画的图片缓存与详情缓存，收藏的漫画不受影响。',
+            en: 'Delete image and detail cache of ${ids.length} uncollected comics? Favorites are kept.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(l10n.tr('确定清理', en: 'Clear')),
           ),
         ],
       ),
@@ -336,6 +390,14 @@ class _DetailCacheTabState extends State<_DetailCacheTab> {
         _selectionMode = !_selectionMode;
         _selected.clear();
       }),
+      leadingActions: [
+        TextButton(
+          onPressed: _items.isEmpty ? null : _clearUncollected,
+          child: Text(
+            l10n.tr('清理未收藏', en: 'Clear uncollected'),
+          ),
+        ),
+      ],
       children: [
         for (final item in _items)
           if (!_selectionMode)
@@ -512,6 +574,7 @@ class _CacheTabBody extends StatelessWidget {
     this.error,
     this.selectionMode = true,
     this.onToggleMode,
+    this.leadingActions = const [],
   });
 
   final List<Widget> children;
@@ -523,6 +586,7 @@ class _CacheTabBody extends StatelessWidget {
   final String? error;
   final bool selectionMode;
   final VoidCallback? onToggleMode;
+  final List<Widget> leadingActions;
 
   @override
   Widget build(BuildContext context) {
@@ -560,11 +624,13 @@ class _CacheTabBody extends StatelessWidget {
                     onPressed: onToggleMode,
                     child: Text(l10n.tr('取消', en: 'Cancel')),
                   ),
-              ] else
+              ] else ...[
+                ...leadingActions,
                 TextButton(
                   onPressed: onToggleMode,
                   child: Text(l10n.tr('清理', en: 'Manage')),
                 ),
+              ],
             ],
           ),
         ),

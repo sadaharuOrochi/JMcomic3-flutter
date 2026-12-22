@@ -10,7 +10,7 @@
 
 | 术语 | 含义 | 代码入口 |
 | --- | --- | --- |
-| **主目录 / 缓存主目录（CacheRoot）** | 所有缓存数据的根目录。默认 Android 为本应用专属外部目录 `/storage/emulated/<user>/Android/data/act.fk.jmc`（运行时解析，无需任何存储权限），Windows 为 `d:/script/data/JMC`。可在“书架 → 设置 → 缓存主目录”里改，与下载目录**无关**。配置键 `fkCacheRoot`。 | `lib/configs/fk_cache_root.dart`、`lib/fk_ext/list_cache/fk_list_disk.dart` |
+| **主目录 / 缓存主目录（CacheRoot）** | 所有缓存数据的根目录。Android 固定为应用私有数据目录 `getFilesDir()`（如 `/data/user/0/act.fk.jmc/files`），无需任何存储权限，也不可修改；Windows 为 `d:/script/data/JMC`。设置页已移除目录选择，改为「导入数据 / 导出数据」。 | `lib/configs/fk_cache_root.dart`、`lib/fk_ext/list_cache/fk_list_disk.dart` |
 | **下载目录（DownloadDir）** | 后端下载/导出/备份使用的目录，由“下载目录”设置控制。缓存主目录不再跟随它。 | `lib/configs/download_and_export_to.dart`、后端 |
 | **列表缓存** | 浏览/搜索/自定义标签列表的分页数据（每页漫画 JSON），按列表身份（分类/关键词 + 排序）分文件保存。 | `lib/fk_ext/list_cache/fk_list_cache.dart`、`fk_list_store.dart`、`fk_list_disk.dart` |
 | **列表接口预加载（Page preload）** | 后台逐页调用 `comics` / `comic_search` 补齐列表分页的引擎；已缓存的页不再重抓。 | `fk_list_cache.dart::_run/_fetchPage` |

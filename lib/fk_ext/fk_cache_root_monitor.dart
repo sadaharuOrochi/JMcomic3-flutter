@@ -97,6 +97,7 @@ class FkCacheRootMonitor {
         } else {
           _notifyMissing();
         }
+        debugPrient('cache root not writable: ${currentRoot}');
         if (prompt) {
           await _askForPermission();
         }
@@ -140,7 +141,12 @@ class FkCacheRootMonitor {
       return;
     }
     _lastNotice = now;
-    FkCacheAlerts.instance.report('缓存主目录无写入权限，请点击右上角授权按钮');
+    final root = currentRoot;
+    FkCacheAlerts.instance.report(
+      root.isEmpty
+          ? '缓存主目录无写入权限，请点击右上角授权按钮'
+          : '缓存主目录无写入权限（$root），请点击右上角授权按钮',
+    );
   }
 
   Future<void> _askForPermission() async {

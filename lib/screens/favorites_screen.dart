@@ -4,6 +4,7 @@ import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/configs/pager_column_number.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/comic_pager.dart';
 
@@ -109,6 +110,17 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       appBar: AppBar(
         title: Text(context.l10n.favorites),
         actions: [
+          IconButton(
+            onPressed: () async {
+              await chooseFavoritesColumnCount(context);
+              if (mounted) setState(() {});
+            },
+            tooltip: context.l10n.tr(
+              '每行 $favoritesColumnNumber 列',
+              en: '$favoritesColumnNumber per row',
+            ),
+            icon: const Icon(Icons.view_column_outlined),
+          ),
           IconButton(
             onPressed: _chooseSort,
             tooltip: "${context.l10n.chooseSort}: ${sortNameMap[_sort] ?? ""}",

@@ -140,21 +140,31 @@ function Sign-AndVerifyDebugApks {
 
 Push-Location $repoRoot
 try {
-    if (-not $NoPubGet) {
-        & flutter pub get --enforce-lockfile
-        if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed with exit code $LASTEXITCODE" }
-    }
+    # JAVA_TOOL_OPTIONS makes every JVM print a banner on stderr. With
+    # $ErrorActionPreference = 'Stop', PowerShell 5.1 turns redirected native
+    # stderr into a terminating NativeCommandError, so relax it around the
+    # external commands and judge only their exit codes.
+    $nativePreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (-not $NoPubGet) {
+            & flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed with exit code $LASTEXITCODE" }
+        }
 
-    # Split APK per ABI to reduce single-package size.
-    if (-not $AabOnly) {
-        & flutter build apk --release --target-platform $targetPlatforms --split-per-abi @sizeArgs
-        if ($LASTEXITCODE -ne 0) { throw "APK build failed with exit code $LASTEXITCODE" }
-    }
+        # Split APK per ABI to reduce single-package size.
+        if (-not $AabOnly) {
+            & flutter build apk --release --target-platform $targetPlatforms --split-per-abi @sizeArgs
+            if ($LASTEXITCODE -ne 0) { throw "APK build failed with exit code $LASTEXITCODE" }
+        }
 
-    # AAB for app store distribution.
-    if (-not $ApkOnly) {
-        & flutter build appbundle --release --target-platform $targetPlatforms @sizeArgs
-        if ($LASTEXITCODE -ne 0) { throw "AAB build failed with exit code $LASTEXITCODE" }
+        # AAB for app store distribution.
+        if (-not $ApkOnly) {
+            & flutter build appbundle --release --target-platform $targetPlatforms @sizeArgs
+            if ($LASTEXITCODE -ne 0) { throw "AAB build failed with exit code $LASTEXITCODE" }
+        }
+    } finally {
+        $ErrorActionPreference = $nativePreference
     }
 }
 finally {

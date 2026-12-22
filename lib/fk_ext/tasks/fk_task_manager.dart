@@ -84,6 +84,7 @@ class FkTaskManager with WidgetsBindingObserver {
   int _detailToken = 0;
   bool _detailLoading = false;
   Timer? _detailLoadingTimer;
+  Timer? _detailRetryTimer;
   final List<String> _detailNames = [];
   final Map<String, String> _detailLocalPaths = {};
   final List<String> _detailFailedNames = [];
@@ -388,6 +389,30 @@ class FkTaskManager with WidgetsBindingObserver {
     _detailLoading = false;
     _detailLoadingTimer?.cancel();
     _detailLoadingTimer = null;
+    _detailRetryTimer?.cancel();
+    _detailRetryTimer = null;
+  }
+
+  /// Keeps retrying the failed detail images after a run finishes, until every
+  /// image of the chapter is cached. The detail page itself never downloads.
+  void _scheduleDetailRetry() {
+    if (_kind != FkPreloadTaskKind.detail) {
+      return;
+    }
+    if (_detail.running || _detailFailedNames.isEmpty) {
+      return;
+    }
+    _detailRetryTimer?.cancel();
+    _detailRetryTimer = Timer(const Duration(seconds: 5), () {
+      _detailRetryTimer = null;
+      if (_kind != FkPreloadTaskKind.detail) {
+        return;
+      }
+      if (_detail.running || _detailFailedNames.isEmpty) {
+        return;
+      }
+      retryDetailFailed();
+    });
   }
 
   bool _detailActive(int token) =>
@@ -435,6 +460,7 @@ class FkTaskManager with WidgetsBindingObserver {
       if (_detailActive(token)) {
         _detail.running = false;
         _bump();
+        _scheduleDetailRetry();
       }
     }
   }
@@ -491,6 +517,7 @@ class FkTaskManager with WidgetsBindingObserver {
       if (_detailActive(token)) {
         _detail.running = false;
         _bump();
+        _scheduleDetailRetry();
       }
     }
   }

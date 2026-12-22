@@ -80,6 +80,7 @@ class _ComicListState extends State<ComicList> {
   void initState() {
     currentPagerViewModeEvent.subscribe(_setState);
     pageColumnEvent.subscribe(_setState);
+    favoritesColumnEvent.subscribe(_setState);
     pagerCoverRateEvent.subscribe(_setState);
     FkLocalFavorites.instance.revision.addListener(_onFavoritesChanged);
     if (widget.showImageCount) {
@@ -105,6 +106,7 @@ class _ComicListState extends State<ComicList> {
   void dispose() {
     currentPagerViewModeEvent.unsubscribe(_setState);
     pageColumnEvent.unsubscribe(_setState);
+    favoritesColumnEvent.unsubscribe(_setState);
     pagerCoverRateEvent.unsubscribe(_setState);
     FkLocalFavorites.instance.revision.removeListener(_onFavoritesChanged);
     _detachImageCountListeners();
@@ -167,9 +169,12 @@ class _ComicListState extends State<ComicList> {
           constraints.maxWidth / 4,
         );
         final contentWidth = constraints.maxWidth - horizontalPadding * 2;
-        final columnCount = !compact && constraints.maxWidth < 600
-            ? math.min(pagerColumnNumber, 2)
+        final preferredColumns = widget.showImageCount
+            ? favoritesColumnNumber
             : pagerColumnNumber;
+        final columnCount = !compact && constraints.maxWidth < 600
+            ? math.min(preferredColumns, 2)
+            : preferredColumns;
         final targetSpacing = compact ? _compactSpacing : _desktopSpacing;
         // Shrink gutters on ultra-narrow or high-column layouts so covers keep width.
         final spacing = math.min(
@@ -445,6 +450,12 @@ class _ComicListState extends State<ComicList> {
 
   Widget _imageCountBadge(int comicId, {required bool compact}) {
     final total = FkComicImageCounts.instance.totalOf(comicId);
+    if (total <= 0) {
+      // Detail payloads cached by earlier visits already know the count.
+      unawaited(
+        FkComicImageCounts.instance.hydrateFromDetailCache(comicId),
+      );
+    }
     final label = total > 0 ? '${total}P' : '--P';
     return Container(
       padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 6, vertical: 2),

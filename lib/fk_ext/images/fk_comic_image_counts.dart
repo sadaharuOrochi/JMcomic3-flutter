@@ -1,13 +1,20 @@
 import 'package:flutter/foundation.dart';
 
+import '../../basic/entities.dart';
+import '../../basic/log.dart';
+import '../../basic/method_response_decoder.dart';
+import '../data/fk_data_cache.dart';
 import 'fk_image_cache_index.dart';
 
 /// Total page counts learned for comics.
 ///
-/// The favorite/idle scanners fetch album + chapter metadata and are the only
-/// reliable source of an album's total image count. The image cache index
-/// additionally knows the count for downloaded albums. Values are kept in
-/// memory; the idle scanner fills them again after a restart.
+/// Sources, most authoritative first:
+/// 1. the detail payload cache (`album` + every `chapter` JSON in `api_detail`);
+/// 2. the favorite/idle scanner;
+/// 3. the image cache index for downloaded albums.
+///
+/// Values are kept in memory and re-hydrated from the detail cache whenever a
+/// count is requested but still unknown.
 class FkComicImageCounts {
   FkComicImageCounts._();
 
@@ -16,6 +23,10 @@ class FkComicImageCounts {
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   final Map<int, int> _totals = <int, int>{};
+  final Set<int> _hydrating = <int>{};
+  final Map<int, DateTime> _lastAttempt = <int, DateTime>{};
+
+  static const _retryAfter = Duration(seconds: 5);
 
   /// Total images for [comicId], or 0 when it has not been learned yet.
   int totalOf(int comicId) {
@@ -32,5 +43,91 @@ class FkComicImageCounts {
     }
     _totals[comicId] = total;
     revision.value = revision.value + 1;
+  }
+
+  /// Tries to learn the total from the cached detail payloads. Safe to call
+  /// from a widget build: it is throttled per comic and never issues requests.
+  Future<void> hydrateFromDetailCache(int comicId) async {
+    if (comicId <= 0 || _hydrating.contains(comicId)) {
+      return;
+    }
+    if (totalOf(comicId) > 0) {
+      return;
+    }
+    final last = _lastAttempt[comicId];
+    if (last != null && DateTime.now().difference(last) < _retryAfter) {
+      return;
+    }
+    _lastAttempt[comicId] = DateTime.now();
+    _hydrating.add(comicId);
+    try {
+      final total = await _detailCachedTotal(comicId);
+      if (total > 0) {
+        remember(comicId, total);
+      }
+    } catch (error) {
+      debugPrient('image count hydrate failed for $comicId: $error');
+    } finally {
+      _hydrating.remove(comicId);
+    }
+  }
+
+  /// Sums the chapter image lists that are already in the detail cache.
+  ///
+  /// The detail page caches the album under `album|<id>|<ignoreViewLog>|false`
+  /// (it omits the listing date), while other callers use `|true`. Every known
+  /// key shape is tried so a visited favorite can still report its count.
+  Future<int> _detailCachedTotal(int comicId) async {
+    final rawAlbum = await _cachedAlbum(comicId);
+    if (rawAlbum == null || rawAlbum.trim().isEmpty) {
+      return 0;
+    }
+    final album = decodeEntityResponse(
+      rawAlbum,
+      'album',
+      AlbumResponse.fromJson,
+    );
+    if (album.series.isEmpty) {
+      if (album.images.isNotEmpty) {
+        return album.images.length;
+      }
+      return _chapterImages(album.initialReadableChapterId);
+    }
+    var total = 0;
+    for (final series in album.series) {
+      total += await _chapterImages(series.id);
+    }
+    return total;
+  }
+
+  Future<String?> _cachedAlbum(int comicId) async {
+    for (final key in [
+      'album|$comicId|false|false',
+      'album|$comicId|false|true',
+      'album|$comicId|true|false',
+      'album|$comicId|true|true',
+    ]) {
+      final raw = await FkDataCache.instance.peek(key);
+      if (raw != null && raw.trim().isNotEmpty) {
+        return raw;
+      }
+    }
+    return null;
+  }
+
+  Future<int> _chapterImages(int chapterId) async {
+    if (chapterId <= 0) {
+      return 0;
+    }
+    final raw = await FkDataCache.instance.peek('chapter|$chapterId');
+    if (raw == null || raw.trim().isEmpty) {
+      return 0;
+    }
+    final chapter = decodeEntityResponse(
+      raw,
+      'chapter',
+      ChapterResponse.fromJson,
+    );
+    return chapter.images.length;
   }
 }

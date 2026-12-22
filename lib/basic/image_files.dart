@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:jmcomic3/fk_ext/images/fk_image_cache.dart';
 
 import 'methods.dart';
+import 'log.dart';
 import 'reader_image_queue.dart';
 import 'reader_image_session.dart';
 
@@ -198,7 +199,7 @@ Future<String> _cachedPageImagePath(
         final hit = await FkImageCache.instance.lookup(cacheKey);
         if (hit != null) return hit;
       }
-      return _readerImageQueue.run(() {
+      final path = await _readerImageQueue.run(() {
         Future<String> request() async => methods.jmPageImage(
           id,
           imageName,
@@ -210,6 +211,29 @@ Future<String> _cachedPageImagePath(
         // Check its lifetime when the operation starts, not only when enqueued.
         return readerSession?.run(request) ?? request();
       });
+      // Keep exactly one copy: move the backend's incidental file into cache A
+      // and delete the original. The bytes of A are the canonical source for
+      // every later read, so no duplicate temp/download file stays behind.
+      if (FkImageCache.instance.isCachePath(path)) {
+        return path;
+      }
+      final cachedPath = await FkImageCache.instance.storeFromPath(
+        cacheKey,
+        path,
+      );
+      if (cachedPath == null || cachedPath.isEmpty) {
+        return path;
+      }
+      try {
+        final source = File(path);
+        if (await source.exists() &&
+            !FkImageCache.instance.isCachePath(path)) {
+          await source.delete();
+        }
+      } catch (e) {
+        debugPrient('page image source cleanup failed [$cacheKey]: $e');
+      }
+      return cachedPath;
     },
     limit: _pageImagePathCacheLimit,
   );

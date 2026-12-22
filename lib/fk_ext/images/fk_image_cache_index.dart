@@ -1,8 +1,9 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/configs/fk_cache_root.dart';
 import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
 import 'package:jmcomic3/fk_ext/local/fk_block_list.dart';
@@ -263,7 +264,9 @@ class FkImageCacheIndex {
     try {
       final root = await FkImageCache.instance.ensureReadyRoot();
       if (root == null) {
-        FkCacheAlerts.instance.report('图片缓存索引保存失败：缓存目录不可写');
+        FkCacheAlerts.instance.report(
+          '图片缓存索引保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+        );
         return;
       }
       final data = {
@@ -281,7 +284,9 @@ class FkImageCacheIndex {
           .writeAsString(jsonEncode(data), flush: true);
     } catch (e) {
       debugPrient('FkImageCacheIndex save failed: $e');
-      FkCacheAlerts.instance.report('图片缓存索引保存失败：缓存目录不可写');
+      FkCacheAlerts.instance.report(
+        '图片缓存索引保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+      );
     }
   }
 
@@ -308,3 +313,4 @@ class _ComicRecord {
   int imageTotal = 0;
   final Set<int> chapters = <int>{};
 }
+

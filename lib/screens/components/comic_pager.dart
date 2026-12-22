@@ -238,6 +238,7 @@ class _StreamPagerState extends State<_StreamPager> {
   bool _joinSuccess = true;
   bool _joinBlockedByPro = false;
   String _joinErrorMessage = '';
+  Timer? _autoRetryTimer;
   int? _taskToken;
 
   /// One block per fetched page, rendered with a page header before its covers.
@@ -334,6 +335,7 @@ class _StreamPagerState extends State<_StreamPager> {
         _joinErrorMessage = '';
         _joining = false;
       });
+      _stopAutoRetry();
       _scheduleViewportCheck();
       _flushPendingJump();
     } catch (e, st) {
@@ -357,9 +359,34 @@ class _StreamPagerState extends State<_StreamPager> {
             en: 'Please activate Pro first',
           ),
         );
+      } else {
+        _startAutoRetry();
       }
       _flushPendingJump();
     }
+  }
+
+  /// Retries the first page once per second while the list cannot load, and
+  /// re-checks the cache directory permission on every tick. No tap is needed:
+  /// access restored or a transient network error recovers automatically.
+  void _startAutoRetry() {
+    if (_autoRetryTimer != null) {
+      return;
+    }
+    _autoRetryTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        return;
+      }
+      unawaited(FkCacheRootMonitor.instance.check());
+      if (!_joining && !_joinSuccess && !_joinBlockedByPro) {
+        unawaited(_join(requestedPage: 1));
+      }
+    });
+  }
+
+  void _stopAutoRetry() {
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
   }
 
   /// Runs a jump that was clicked while [join] was still loading.
@@ -489,6 +516,7 @@ class _StreamPagerState extends State<_StreamPager> {
     _controller.removeListener(_onScroll);
     _controller.dispose();
     _statusTimer?.cancel();
+    _autoRetryTimer?.cancel();
     _cacheRootReloadTimer?.cancel();
     super.dispose();
   }
@@ -820,14 +848,13 @@ class _StreamPagerState extends State<_StreamPager> {
     }
     if (!_joinSuccess) {
       return _gridStatusCard(
-        onTap: _join,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.sync_problem_rounded, size: 22, color: scheme.error),
             const SizedBox(height: 6),
             Text(
-              context.l10n.tr('Error, tap to retry', en: 'Error, tap to retry'),
+              context.l10n.tr('加载失败，正在自动重试…', en: 'Load failed, retrying…'),
               textAlign: TextAlign.center,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,

@@ -1,13 +1,11 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:jmcomic3/configs/app_lock.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
-import 'package:jmcomic3/configs/fk_cache_root.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
 import 'package:jmcomic3/configs/my_tag_insert_index.dart';
-import 'package:jmcomic3/fk_ext/fk_cache_root_access.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
+import 'package:jmcomic3/fk_ext/fk_cache_transfer.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
@@ -213,91 +211,56 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _chooseCacheRoot() async {
-    final l10n = context.l10n;
-    final chooseNew = l10n.tr('选择新位置', en: 'Choose new location');
-    final useDefault = l10n.tr('使用默认目录', en: 'Use default directory');
-    final choice = await chooseListDialog(
-      context,
-      values: [chooseNew, useDefault],
-      title: l10n.tr('缓存主目录', en: 'Cache root directory'),
-    );
-    if (choice == null || !mounted) return;
-    String path;
-    if (choice == useDefault) {
-      path = '';
-    } else {
-      // Best effort: a directory inside the app-specific external storage is
-      // writable without this app-op, so never hard-block the picker.
-      await androidMangeStorageRequest();
-      if (!mounted) return;
-      final selected = await chooseFolder(
+  Future<void> _importCache() async {
+    final selected = await chooseFolder(context, initialDirectory: '');
+    if (selected == null || !mounted) return;
+    final result = await importFkCacheFrom(selected);
+    if (!mounted) return;
+    if (!result.ok) {
+      defaultToast(
         context,
-        initialDirectory: effectiveFkCacheRoot(),
+        context.l10n.tr(
+          '导入失败：${result.error}',
+          en: 'Import failed: ${result.error}',
+        ),
       );
-      if (selected == null || !mounted) return;
-      path = selected;
-    }
-
-    // Never claim success for a directory that dart:io cannot write. This is
-    // the difference between a SAF tree grant and the file-path cache.
-    final probe = await probeFkCacheRoot(path);
-    if (!probe.writable) {
-      if (mounted) {
-        defaultToast(
-          context,
-          l10n.tr(
-            '该目录不可写，请授予“所有文件访问”权限',
-            en: 'Folder is not writable; enable All files access',
-          ),
-        );
-        await _offerOpenSettings();
-      }
       return;
     }
-
-    await setFkCacheRoot(path);
-    // Reset every cached store, reload local data and notify list screens so a
-    // previous "缓存目录不可写" error card retries automatically.
     await FkCacheRootMonitor.instance.reconfigure();
     if (mounted) {
       setState(() {});
       defaultToast(
         context,
-        path.isEmpty
-            ? l10n.tr('已恢复默认缓存目录', en: 'Default cache directory restored')
-            : l10n.tr('缓存目录已更新', en: 'Cache directory updated'),
+        context.l10n.tr(
+          '已导入 ${result.files} 个文件',
+          en: 'Imported ${result.files} files',
+        ),
       );
     }
   }
 
-  Future<void> _offerOpenSettings() async {
-    final l10n = context.l10n;
-    final open = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l10n.tr('目录不可写', en: 'Folder not writable')),
-        content: Text(
-          l10n.tr(
-            '系统没有授予该目录的文件访问权限。请打开应用设置，允许“所有文件访问”后重试。',
-            en: 'The system did not grant file access to this folder. Open app settings, allow All files access, then retry.',
-          ),
+  Future<void> _exportCache() async {
+    final selected = await chooseFolder(context, initialDirectory: '');
+    if (selected == null || !mounted) return;
+    final result = await exportFkCacheTo(selected);
+    if (!mounted) return;
+    if (!result.ok) {
+      defaultToast(
+        context,
+        context.l10n.tr(
+          '导出失败：${result.error}',
+          en: 'Export failed: ${result.error}',
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l10n.tr('取消', en: 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l10n.tr('打开设置', en: 'Open settings')),
-          ),
-        ],
+      );
+      return;
+    }
+    defaultToast(
+      context,
+      context.l10n.tr(
+        '已导出 ${result.files} 个文件',
+        en: 'Exported ${result.files} files',
       ),
     );
-    if (open == true) {
-      await openAppSettings();
-    }
   }
 
   Widget _sectionHeader(String title) {
@@ -326,19 +289,26 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
         children: [
           _sectionHeader(l10n.tr('存储', en: 'Storage')),
           ListTile(
-            leading: const Icon(Icons.folder_outlined),
-            title: Text(l10n.tr('缓存主目录', en: 'Cache root directory')),
+            leading: const Icon(Icons.file_download_outlined),
+            title: Text(l10n.tr('导入数据', en: 'Import data')),
             subtitle: Text(
-              hasCustomFkCacheRoot()
-                  ? currentFkCacheRoot()
-                  : l10n.tr(
-                      '默认目录（${defaultFkCacheRoot()}）',
-                      en: 'Default directory (${defaultFkCacheRoot()})',
-                    ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+              l10n.tr(
+                '把所选目录下的全部文件导入到应用数据目录（覆盖同名文件）',
+                en: 'Copy every file from the chosen folder into the app data directory (same names are overwritten)',
+              ),
             ),
-            onTap: _chooseCacheRoot,
+            onTap: _importCache,
+          ),
+          ListTile(
+            leading: const Icon(Icons.file_upload_outlined),
+            title: Text(l10n.tr('导出数据', en: 'Export data')),
+            subtitle: Text(
+              l10n.tr(
+                '把全部缓存数据导出到所选目录（覆盖同名文件）',
+                en: 'Copy all cache data into the chosen folder (same names are overwritten)',
+              ),
+            ),
+            onTap: _exportCache,
           ),
           const Divider(height: 1),
           _sectionHeader(l10n.tr('应用锁', en: 'App lock')),

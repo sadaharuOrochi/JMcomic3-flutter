@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
+import 'package:jmcomic3/configs/fk_cache_root.dart';
 
 import '../fk_cache_alerts.dart';
 import '../list_cache/fk_list_disk.dart';
@@ -201,6 +202,16 @@ class FkDataCache {
       unawaited(_refresh(key, stat, fetch));
     }
     return cached.raw;
+  }
+
+  /// Returns the cached payload for [key] without issuing any request.
+  ///
+  /// Used as a read-only data source (for example the image counts stored in
+  /// detail payloads) where a network refresh would be wasteful.
+  Future<String?> peek(String key) async {
+    final stat = statOf(key);
+    final entry = await _read(key, stat);
+    return entry?.raw;
   }
 
   /// Drops in-memory API snapshots without deleting files. Used when the
@@ -443,7 +454,9 @@ class FkDataCache {
   Future<void> _write(String key, String raw, int at, int created) async {
     final dir = await _dir();
     if (dir == null) {
-      FkCacheAlerts.instance.report('接口缓存保存失败：缓存目录不可写');
+      FkCacheAlerts.instance.report(
+        '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+      );
       return;
     }
     try {
@@ -454,7 +467,9 @@ class FkDataCache {
       );
     } catch (e) {
       debugPrient('FkDataCache write failed [$key]: $e');
-      FkCacheAlerts.instance.report('接口缓存保存失败：缓存目录不可写');
+      FkCacheAlerts.instance.report(
+        '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+      );
     }
   }
 

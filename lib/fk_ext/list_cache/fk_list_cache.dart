@@ -422,13 +422,21 @@ class FkListCache {
     );
   }
 
-  /// Continues from the first page after the contiguous cached prefix.
+  /// Continues from the highest cached page, leaving the already cached data
+  /// untouched. Restarting a preload never clears the pages already on disk.
   void continuePreload(FkListIdentity identity) {
     final slot = store.peek(identity);
     var startPage = 1;
     if (slot != null) {
-      while (startPage <= 1000 && store.coversFullPage(slot, startPage)) {
-        startPage++;
+      final pages = store.cachedPages(slot);
+      if (pages.isNotEmpty) {
+        startPage = pages.last + 1;
+      }
+      if (slot.total > 0 && slot.pageSize > 0) {
+        final maxPage = (slot.total + slot.pageSize - 1) ~/ slot.pageSize;
+        if (startPage > maxPage) {
+          startPage = maxPage < 1 ? 1 : maxPage;
+        }
       }
     }
     ensurePreload(identity, fromPage: startPage);
@@ -438,6 +446,22 @@ class FkListCache {
   void retryPreload(FkListIdentity identity) {
     _cancelKey(identity.key);
     continuePreload(identity);
+  }
+
+  /// Re-runs the list update check for [identity], even when the automatic
+  /// once-per-launch check already ran.
+  Future<void> checkUpdatesNow(FkListIdentity identity) async {
+    if (_disposed) {
+      return;
+    }
+    await store.init();
+    final slot = store.slot(identity);
+    await store.ensureLoaded(slot);
+    if (store.disk.rootPath == null) {
+      return;
+    }
+    _updateChecked.add(identity.key);
+    await _checkListUpdates(identity, slot);
   }
 
   Future<ComicsResponse> _fetchFreshList(FkListIdentity identity, int page) {

@@ -495,19 +495,13 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * The application's own package directory on external storage:
-     * `/storage/emulated/<user>/Android/data/<applicationId>`.
+     * The application's own private data directory (`getFilesDir()`).
      *
-     * This location belongs to the app itself, so reading and writing it needs
-     * no storage permission on Android 11+ and is not affected by the
-     * "All files access" app-op being revoked.
+     * Every cache file lives here, so the app never needs a storage permission
+     * and nothing depends on a user-selected or OEM-controlled folder.
      */
     private fun appCacheRoot(): String {
-        val packageDir = getExternalFilesDir(null)?.parentFile
-        if (packageDir != null) {
-            return packageDir.absolutePath
-        }
-        return File(Environment.getExternalStorageDirectory(), "Android/data/$packageName").absolutePath
+        return filesDir.absolutePath
     }
 
     private fun picturesDir(): File {
