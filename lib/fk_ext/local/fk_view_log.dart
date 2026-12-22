@@ -262,7 +262,10 @@ class FkViewLog {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('浏览记录保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '浏览记录保存失败：缓存目录不可写',
+          location: 'lib/fk_ext/local/fk_view_log.dart:FkViewLog._persist',
+        );
         return;
       }
       final data = [
@@ -276,9 +279,14 @@ class FkViewLog {
       ];
       await File('$root/$_fileName')
           .writeAsString(jsonEncode(data), flush: true);
-    } catch (e) {
-      debugPrient('FkViewLog save failed: $e');
-      FkCacheAlerts.instance.report('浏览记录保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkViewLog save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '浏览记录保存失败：缓存目录不可写',
+        location: 'lib/fk_ext/local/fk_view_log.dart:FkViewLog._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 

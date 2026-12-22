@@ -113,7 +113,10 @@ class FkDownloadOrder {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('下载顺序保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '下载顺序保存失败：缓存目录不可写',
+          location: 'lib/fk_ext/local/fk_download_order.dart:FkDownloadOrder._persist',
+        );
         return;
       }
       final data = <String, int>{
@@ -121,9 +124,14 @@ class FkDownloadOrder {
       };
       await File('$root/$_fileName')
           .writeAsString(jsonEncode(data), flush: true);
-    } catch (e) {
-      debugPrient('FkDownloadOrder save failed: $e');
-      FkCacheAlerts.instance.report('下载顺序保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkDownloadOrder save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '下载顺序保存失败：缓存目录不可写',
+        location: 'lib/fk_ext/local/fk_download_order.dart:FkDownloadOrder._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 }

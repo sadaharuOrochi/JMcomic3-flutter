@@ -39,6 +39,7 @@ import 'auto_clean.dart';
 import 'app_lock.dart';
 import 'categories_sort.dart';
 import 'detail_image_columns.dart';
+import 'fk_cache_debug.dart';
 import 'fk_cache_root.dart';
 import 'pager_status_expanded.dart';
 import 'fk_preload_settings.dart';
@@ -66,6 +67,8 @@ import 'pager_view_mode.dart';
 Future initConfigs(BuildContext context) async {
   // The cache root must be known before any store resolves its directory.
   await initFkCacheRoot();
+  // UI-only switch: show cache directory failures as a copyable dialog.
+  await initFkCacheDebugSettings();
   // Create the root up front. A failure is logged with the full error and
   // reported to the UI instead of degrading to another directory.
   await ensureFkCacheRootDirectory();

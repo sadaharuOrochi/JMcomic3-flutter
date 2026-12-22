@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 
-import 'list_cache/fk_list_disk.dart';
+import 'package:jmcomic3/configs/fk_cache_root.dart';
 
 /// One-time move from old cache layouts into the unified `/JMC` tree.
 ///
@@ -14,20 +14,22 @@ import 'list_cache/fk_list_disk.dart';
 /// Caches are solidified user data, so this moves instead of deleting.
 Future<void> migrateLegacyCacheLayout() async {
   try {
-    final disk = FkListDisk();
-    await disk.ensureReady();
-    final root = disk.rootPath;
-    if (root == null) {
+    final result = await resolveFkCacheRoot();
+    if (!result.writable || result.root.isEmpty) {
+      debugPrient(
+        'cache layout migration skipped (${result.location}): ${result.error}',
+      );
       return;
     }
+    final root = result.root;
     await _migrateMeta(root);
     await _migrateApi(root);
     await _migrateLists(root);
     await _migrateImages(root);
     await _migrateOldDownloadRoot(root);
     await _migrateHomeFallbackRoot(root);
-  } catch (e) {
-    debugPrient('cache layout migration failed: $e');
+  } catch (e, stack) {
+    debugPrient('cache layout migration failed: $e\n$stack');
   }
 }
 

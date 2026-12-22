@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -344,8 +344,10 @@ class FkImageCacheIndex {
     try {
       final root = await FkImageCache.instance.ensureReadyRoot();
       if (root == null) {
-        FkCacheAlerts.instance.report(
+        reportFkCacheStoreFailure(
           '图片缓存索引保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+          location:
+              'lib/fk_ext/images/fk_image_cache_index.dart:FkImageCacheIndex._persist',
         );
         return;
       }
@@ -366,10 +368,14 @@ class FkImageCacheIndex {
       };
       await File('$root/$_fileName')
           .writeAsString(jsonEncode(data), flush: true);
-    } catch (e) {
-      debugPrient('FkImageCacheIndex save failed: $e');
-      FkCacheAlerts.instance.report(
+    } catch (e, stack) {
+      debugPrient('FkImageCacheIndex save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
         '图片缓存索引保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+        location:
+            'lib/fk_ext/images/fk_image_cache_index.dart:FkImageCacheIndex._persist',
+        error: e,
+        stack: stack,
       );
     }
   }

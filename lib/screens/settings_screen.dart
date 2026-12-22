@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/app_font_size.dart';
 import 'package:jmcomic3/configs/app_locale.dart';
 import 'package:jmcomic3/configs/app_orientation.dart';
+import 'package:jmcomic3/configs/fk_cache_debug.dart';
+import 'package:jmcomic3/configs/fk_cache_root_setting.dart';
 import 'package:jmcomic3/screens/components/network_api_host_setting.dart';
 import 'package:jmcomic3/screens/components/network_cdn_host_setting.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
@@ -315,10 +317,14 @@ class _SettingsState extends State<SettingsScreen> {
                       icon: Icons.tune_outlined,
                       title: l10n.sectionSystemApp,
                       summary: l10n.tr(
-                        '缓存清理 · 日志 · 应用锁 · 更新与协议',
-                        en: 'Cache · Logs · App lock · Updates & terms',
+                        '缓存主目录 · 缓存清理 · 日志 · 应用锁 · 更新与协议',
+                        en: 'Cache root · Cache · Logs · App lock · Updates & terms',
                       ),
                       children: [
+                        cacheRootSetting(),
+                        const Divider(),
+                        fkCacheDebugSetting(),
+                        const Divider(),
                         ListTile(
                           title: Text(l10n.tr('图片缓存', en: 'Image cache')),
                           trailing: const Icon(Icons.chevron_right, size: 20),

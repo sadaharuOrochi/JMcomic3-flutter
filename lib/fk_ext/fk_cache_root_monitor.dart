@@ -6,7 +6,6 @@ import 'package:jmcomic3/configs/fk_cache_root.dart';
 
 import 'data/fk_data_cache.dart';
 import 'fk_cache_alerts.dart';
-import 'fk_storage.dart';
 import 'images/fk_image_cache.dart';
 import 'images/fk_image_cache_index.dart';
 import 'list_cache/fk_list_cache.dart';
@@ -20,11 +19,11 @@ import 'search/fk_search_history.dart';
 
 /// Periodically verifies that the configured cache root is writable.
 ///
-/// Android's "all files access" grant cannot be kept by the app itself: the
-/// system may revoke or lose effective access (for example after a reinstall
-/// or a restart). This monitor therefore re-checks the root, asks for the
-/// permission once when it is missing, and reports a toast through
-/// [FkCacheAlerts] so the UI can warn the user. When access returns, the local
+/// The monitor is read-only: it never asks for unrelated storage permissions
+/// and never switches directories. A failure is reported with the path, the
+/// real error and the code location through [FkCacheAlerts]; the UI shows a
+/// toast, or a copyable diagnostic dialog when the debug switch is on. The
+/// user can change the root from Settings. When access returns, the local
 /// stores are reloaded so data reappears without a manual restart.
 class FkCacheRootMonitor {
   FkCacheRootMonitor._();
@@ -34,19 +33,16 @@ class FkCacheRootMonitor {
   static const _checkInterval = Duration(seconds: 30);
   static const _noticeInterval = Duration(minutes: 2);
 
-  final FkListDisk _probe = FkListDisk();
-
   /// Bumped when access recovers or the root is reconfigured. List pagers use
   /// this to retry a failed page-1 load.
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
-  /// Live writable state for the navigation-bar permission button.
+  /// Live writable state for the navigation-bar indicator.
   final ValueNotifier<bool?> writableNotifier = ValueNotifier<bool?>(null);
 
   Timer? _timer;
   bool _checking = false;
   bool? _lastWritable;
-  bool _prompted = false;
   DateTime _lastNotice = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Last known writable state; null until the first check completes.
@@ -60,8 +56,8 @@ class FkCacheRootMonitor {
     _timer?.cancel();
     _timer = Timer.periodic(_checkInterval, (_) => unawaited(check()));
     // Do not hijack the screen at startup. The navigation bar shows an
-    // authorization button when the root is not writable, and Settings asks
-    // explicitly when the user changes the directory.
+    // indicator when the root is not writable, and Settings asks explicitly
+    // when the user changes the directory.
     unawaited(check());
   }
 
@@ -70,17 +66,19 @@ class FkCacheRootMonitor {
     _timer = null;
   }
 
-  /// Checks the root and, when [prompt] is true, opens the system permission
-  /// page once if access is missing.
+  /// Re-checks the global cache root.
+  ///
+  /// [prompt] is kept for source compatibility and ignored: cache root
+  /// failures are fixed by choosing a writable directory, not by requesting
+  /// unrelated storage permissions.
   Future<void> check({bool prompt = false}) async {
     if (_checking) {
       return;
     }
     _checking = true;
     try {
-      _probe.resetResolution();
-      await _probe.ensureReady();
-      final writable = _probe.rootPath != null;
+      final result = await resolveFkCacheRoot(force: _lastWritable == false);
+      final writable = result.writable;
       final previous = _lastWritable;
       _lastWritable = writable;
       writableNotifier.value = writable;
@@ -88,28 +86,24 @@ class FkCacheRootMonitor {
         _bump();
       }
       if (!writable) {
-        // Prefer the startup error (it carries the real errno) over the
-        // generic hint, and report it only once.
-        final detail = takeFkCacheRootStartupError();
-        if (detail.isNotEmpty) {
-          _lastNotice = DateTime.now();
-          FkCacheAlerts.instance.report('缓存目录创建失败：$detail');
-        } else {
-          _notifyMissing();
-        }
-        debugPrient('cache root not writable: ${currentRoot}');
-        if (prompt) {
-          await _askForPermission();
-        }
+        _notifyFailure(result);
+        debugPrient('cache root not writable: ${result.path}');
         return;
       }
       if (previous == false) {
         await _recoverStores();
       }
       await _reloadUnloadedStores();
-      _prompted = false;
-    } catch (e) {
-      debugPrient('FkCacheRootMonitor check failed: $e');
+    } catch (e, stack) {
+      debugPrient('FkCacheRootMonitor check failed: $e\n$stack');
+      FkCacheAlerts.instance.report(
+        '缓存目录检查异常',
+        path: currentRoot,
+        error: '$e',
+        location:
+            'lib/fk_ext/fk_cache_root_monitor.dart:FkCacheRootMonitor.check',
+        stack: stack.toString(),
+      );
     } finally {
       _checking = false;
     }
@@ -121,6 +115,9 @@ class FkCacheRootMonitor {
     while (_checking) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+    invalidateFkCacheRoot();
+    // A user-initiated change must always surface its real result.
+    _lastNotice = DateTime.fromMillisecondsSinceEpoch(0);
     FkListDisk.resetAll();
     FkImageCache.instance.resetRoot();
     FkDataCache.instance.resetRoot();
@@ -135,30 +132,21 @@ class FkCacheRootMonitor {
     revision.value = revision.value + 1;
   }
 
-  void _notifyMissing() {
+  void _notifyFailure(FkCacheRootResult result) {
     final now = DateTime.now();
     if (now.difference(_lastNotice) < _noticeInterval) {
       return;
     }
     _lastNotice = now;
-    final root = currentRoot;
+    // Consume the startup failure marker: this is the single report for it.
+    takeFkCacheRootStartupError();
     FkCacheAlerts.instance.report(
-      root.isEmpty
-          ? '缓存主目录无写入权限，请点击右上角授权按钮'
-          : '缓存主目录无写入权限（$root），请点击右上角授权按钮',
+      '缓存主目录不可写，请在设置中选择可写目录',
+      path: result.path,
+      error: result.error,
+      location: result.location,
+      stack: result.stack,
     );
-  }
-
-  Future<void> _askForPermission() async {
-    if (_prompted) {
-      return;
-    }
-    _prompted = true;
-    try {
-      await requestAndroidStoragePermissions();
-    } catch (e) {
-      debugPrient('cache root permission request failed: $e');
-    }
   }
 
   /// Reads stores that never finished their first load (for example because
@@ -200,7 +188,9 @@ class FkCacheRootMonitor {
   }
 
   /// Re-points every store at the root and re-reads the user data.
-  Future<void> _recoverStores({String? message = '缓存目录已恢复，正在重新读取本地数据'}) async {
+  Future<void> _recoverStores({
+    String? message = '缓存目录已恢复，正在重新读取本地数据',
+  }) async {
     try {
       FkListDisk.resetAll();
       FkImageCache.instance.resetRoot();
@@ -215,7 +205,7 @@ class FkCacheRootMonitor {
         FkImageCacheIndex.instance.reload(),
       ]);
       if (message != null && message.isNotEmpty) {
-        FkCacheAlerts.instance.report(message);
+        FkCacheAlerts.instance.report(message, isError: false);
       }
     } catch (e) {
       debugPrient('FkCacheRootMonitor recover stores failed: $e');

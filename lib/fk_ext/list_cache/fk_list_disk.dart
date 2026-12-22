@@ -32,8 +32,10 @@ class FkDiskPayload {
 /// `{"r":rank,"c":{...}}` object per comic.
 ///
 /// There is no generic read/write method on the backend bridge, so this class
-/// talks to `dart:io` directly. Every failure is swallowed: a cache that cannot
-/// write simply behaves like an empty cache, it never blocks the list.
+/// talks to `dart:io` directly. Root resolution and probing come from the
+/// single global result in `fk_cache_root.dart`; failures are reported with
+/// their real error and code location, never silently degraded to another
+/// directory.
 class FkListDisk {
   FkListDisk({String? rootOverride}) : _rootOverride = rootOverride {
     _instances.add(this);
@@ -42,13 +44,15 @@ class FkListDisk {
   /// All live resolvers, so a Settings change can make them re-resolve.
   static final List<FkListDisk> _instances = [];
 
+  /// Drops the global root result and every instance's cached path.
   static void resetAll() {
+    invalidateFkCacheRoot();
     for (final disk in _instances) {
       disk.resetResolution();
     }
   }
 
-  /// Forces this resolver to resolve the configured root again.
+  /// Clears this resolver's cached path so the next call re-reads the root.
   void resetResolution() {
     _resolved = false;
     _root = null;
@@ -72,13 +76,13 @@ class FkListDisk {
   /// Resolved directory, or null when no location is writable.
   String? get rootPath => _root;
 
-  /// True when the primary location was rejected and a fallback was used.
+  /// Kept for API compatibility; the cache root never falls back.
   bool get degraded => _degraded;
 
-  /// Reason the primary location failed, shown in the debug dialog.
-  String get resolveError => _resolveError ?? '';
-
-  static const _windowsPrimary = 'd:/script/data/JMC';
+  /// Reason the configured root failed, shown in the debug dialog.
+  String get resolveError =>
+      _resolveError ??
+      (_rootOverride == null ? (lastFkCacheRootResult?.error ?? '') : '');
 
   Future<void> ensureReady() {
     if (_resolved && _root != null) {
@@ -88,8 +92,8 @@ class FkListDisk {
     if (pending != null) {
       return pending;
     }
-    // A failed resolve must not be cached forever: the user may grant access
-    // later. Retry on the next operation, throttled to avoid disk churn.
+    // A failed resolve must not be cached forever: the user may fix the
+    // directory or storage permission later. Throttled to avoid disk churn.
     if (_resolved &&
         DateTime.now().difference(_lastResolveAttempt) <
             const Duration(seconds: 1)) {
@@ -101,74 +105,40 @@ class FkListDisk {
 
   Future<void> _resolve() async {
     try {
-      if (_rootOverride != null) {
-        _root = await _ensureWritable(_rootOverride);
+      final override = _rootOverride;
+      final result = override != null
+          ? await probeFkCacheRootCandidate(override)
+          : await resolveFkCacheRoot();
+      if (result.writable && result.root.isNotEmpty) {
+        _root = result.root;
+        _resolveError = null;
       } else {
-        // The configured download directory is the cache root too. An empty
-        // setting keeps the original platform default.
-        final configured = await _configuredRoot();
-        if (configured != null) {
-          _root = await _ensureWritable(configured);
-        }
-        if (_root == null && configured == null) {
-          // The Android primary is the app's own package directory, resolved
-          // at runtime so 双开/多用户 设备上的 user id 不会被写死。
-          final primary = Platform.isWindows
-              ? _windowsPrimary
-              : Platform.isAndroid
-              ? defaultFkCacheRoot()
-              : null;
-          if (primary != null) {
-            _root = await _ensureWritable(primary);
-          }
-        }
+        _root = null;
+        _resolveError = result.error;
+        debugPrient(
+          'FkListDisk resolve failed (${result.location}): ${result.error}',
+        );
+        reportFkCacheRootFailure(
+          '缓存目录不可写，无法保存数据',
+          fallback: result,
+        );
       }
-      if (_root == null) {
-        // No fallback: cache data must stay in the configured root. Report the
-        // failure so the UI can toast instead of silently degrading.
-        FkCacheAlerts.instance.report('缓存目录不可写，无法保存数据');
-      }
-    } catch (e) {
-      debugPrient('FkListDisk resolve failed: $e');
+    } catch (e, stack) {
+      debugPrient('FkListDisk resolve failed: $e\n$stack');
       _resolveError = '$e';
       _root = null;
-      FkCacheAlerts.instance.report('缓存目录不可写，无法保存数据');
+      FkCacheAlerts.instance.report(
+        '缓存目录不可写，无法保存数据',
+        path: _rootOverride ?? effectiveFkCacheRoot(),
+        error: '$e',
+        location: 'lib/fk_ext/list_cache/fk_list_disk.dart:FkListDisk._resolve',
+        stack: stack.toString(),
+      );
     }
     _resolved = true;
     _resolving = null;
+    _degraded = false;
     debugPrient('FkListDisk root=$rootLabel degraded=$_degraded');
-  }
-
-  Future<String?> _configuredRoot() async {
-    try {
-      final raw = currentFkCacheRoot().trim();
-      if (raw.isEmpty) {
-        return null;
-      }
-      return raw.replaceAll(RegExp(r'[\\/]+$'), '');
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<String?> _ensureWritable(String? path) async {
-    if (path == null || path.trim().isEmpty) {
-      return null;
-    }
-    try {
-      final dir = Directory(path);
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      final probe = File('${dir.path}/.fk_write_probe');
-      await probe.writeAsString('ok', flush: true);
-      await probe.delete();
-      return dir.path;
-    } catch (e) {
-      debugPrient('FkListDisk not writable: $path ($e)');
-      _resolveError = '$path: $e';
-      return null;
-    }
   }
 
   File? _fileFor(FkListIdentity identity) {
@@ -270,8 +240,10 @@ class FkListDisk {
         pageSize: pageSize,
         updatedAt: updatedAt,
       );
-    } catch (e) {
-      debugPrient('FkListDisk read failed for ${identity.key}: $e');
+    } catch (e, stack) {
+      debugPrient(
+        'FkListDisk read failed for ${identity.key} (${source.path}): $e\n$stack',
+      );
       return null;
     }
   }
@@ -288,6 +260,7 @@ class FkListDisk {
     await ensureReady();
     final file = _fileFor(identity);
     if (file == null) {
+      reportFkCacheRootFailure('缓存写入失败：列表数据');
       return;
     }
     try {
@@ -308,9 +281,17 @@ class FkListDisk {
       }
       await file.parent.create(recursive: true);
       await file.writeAsString(buffer.toString(), flush: true);
-    } catch (e) {
-      debugPrient('FkListDisk write failed for ${identity.key}: $e');
-      FkCacheAlerts.instance.report('缓存写入失败：列表数据');
+    } catch (e, stack) {
+      debugPrient(
+        'FkListDisk write failed for ${identity.key} (${file.path}): $e\n$stack',
+      );
+      FkCacheAlerts.instance.report(
+        '缓存写入失败：列表数据',
+        path: file.path,
+        error: '$e',
+        location: 'lib/fk_ext/list_cache/fk_list_disk.dart:FkListDisk.write',
+        stack: stack.toString(),
+      );
     }
   }
 
@@ -329,7 +310,9 @@ class FkListDisk {
         if (await file.exists()) {
           return await file.length();
         }
-      } catch (_) {}
+      } catch (e) {
+        debugPrient('FkListDisk fileSize failed (${file.path}): $e');
+      }
     }
     return 0;
   }
@@ -348,8 +331,10 @@ class FkListDisk {
         if (await file.exists()) {
           await file.delete();
         }
-      } catch (e) {
-        debugPrient('FkListDisk delete failed for ${identity.key}: $e');
+      } catch (e, stack) {
+        debugPrient(
+          'FkListDisk delete failed for ${identity.key} (${file.path}): $e\n$stack',
+        );
       }
     }
   }

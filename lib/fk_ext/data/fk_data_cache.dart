@@ -8,7 +8,6 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 
 import '../fk_cache_alerts.dart';
-import '../list_cache/fk_list_disk.dart';
 
 /// One cached data request, shown in the debug dialog.
 class FkDataStat {
@@ -55,11 +54,9 @@ class _FkDataEntry {
 /// payload immediately and only refreshes it with one background request per
 /// key. Nothing here blocks a build: a cached value is always returned first.
 class FkDataCache {
-  FkDataCache({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+  FkDataCache();
 
   static final FkDataCache instance = FkDataCache();
-
-  final FkListDisk _disk;
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
   final List<FkDataStat> stats = [];
 
@@ -99,11 +96,14 @@ class FkDataCache {
     }
     _lastDirAttempt = DateTime.now();
     final future = () async {
-      await _disk.ensureReady();
-      final root = _disk.rootPath;
-      if (root == null) {
+      final result = await resolveFkCacheSubdirectory('data');
+      if (!result.writable || result.root.isEmpty) {
+        debugPrient(
+          'FkDataCache directory failed (${result.location}): ${result.error}',
+        );
         return null;
       }
+      final root = result.root;
       try {
         for (final bucket in _buckets) {
           final dir = Directory('$root/$bucket');
@@ -112,8 +112,15 @@ class FkDataCache {
           }
         }
         return root;
-      } catch (e) {
-        debugPrient('FkDataCache directory failed: $e');
+      } catch (e, stack) {
+        debugPrient('FkDataCache directory failed ($root): $e\n$stack');
+        FkCacheAlerts.instance.report(
+          '接口缓存保存失败：缓存目录不可写（$root）',
+          path: root,
+          error: '$e',
+          location: 'lib/fk_ext/data/fk_data_cache.dart:FkDataCache._dir',
+          stack: stack.toString(),
+        );
         return null;
       }
     }();
@@ -454,7 +461,7 @@ class FkDataCache {
   Future<void> _write(String key, String raw, int at, int created) async {
     final dir = await _dir();
     if (dir == null) {
-      FkCacheAlerts.instance.report(
+      reportFkCacheRootFailure(
         '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
       );
       return;
@@ -465,10 +472,14 @@ class FkDataCache {
         jsonEncode({'u': at, 'c': created, 'd': raw}),
         flush: true,
       );
-    } catch (e) {
-      debugPrient('FkDataCache write failed [$key]: $e');
+    } catch (e, stack) {
+      debugPrient('FkDataCache write failed [$key]: $e\n$stack');
       FkCacheAlerts.instance.report(
         '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+        path: dir,
+        error: '$e',
+        location: 'lib/fk_ext/data/fk_data_cache.dart:FkDataCache._write',
+        stack: stack.toString(),
       );
     }
   }

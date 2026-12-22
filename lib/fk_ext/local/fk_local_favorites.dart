@@ -278,7 +278,11 @@ class FkLocalFavorites {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('收藏保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '收藏保存失败：缓存目录不可写',
+          location:
+              'lib/fk_ext/local/fk_local_favorites.dart:FkLocalFavorites._persist',
+        );
         return;
       }
       final file = File('$root/favorites.bin');
@@ -295,9 +299,15 @@ class FkLocalFavorites {
         ],
       };
       await file.writeAsString(jsonEncode(data), flush: true);
-    } catch (e) {
-      debugPrient('FkLocalFavorites save failed: $e');
-      FkCacheAlerts.instance.report('收藏保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkLocalFavorites save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '收藏保存失败：缓存目录不可写',
+        location:
+            'lib/fk_ext/local/fk_local_favorites.dart:FkLocalFavorites._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 

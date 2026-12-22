@@ -6,9 +6,9 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/fk_cache_root.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_activity.dart';
-import 'package:jmcomic3/fk_ext/list_cache/fk_list_disk.dart';
 
 import 'fk_image_cache_index.dart';
 
@@ -381,20 +381,26 @@ class FkImageCache {
 
   Future<String?> _resolve() async {
     try {
-      if (_rootOverride != null) {
-        _root = await _ensureWritable(_rootOverride);
+      final override = _rootOverride;
+      final FkCacheRootResult result;
+      if (override != null) {
+        result = await probeFkCacheRootCandidate(
+          override,
+          location: 'lib/fk_ext/images/fk_image_cache.dart:FkImageCache._resolve',
+        );
       } else {
-        // Images live in `<main cache root>/data`, where the main root is the
-        // configured download directory (or the platform default).
-        final disk = FkListDisk();
-        await disk.ensureReady();
-        final base = disk.rootPath;
-        if (base != null) {
-          _root = await _ensureWritable('$base/data');
-        }
+        // Images live in `<main cache root>/data`; the subdirectory probe and
+        // the main root probe are both part of the single global resolution.
+        result = await resolveFkCacheSubdirectory('data');
       }
-      if (_root == null) {
-        FkCacheAlerts.instance.report('图片缓存目录不可写，无法保存图片');
+      if (result.writable && result.root.isNotEmpty) {
+        _root = result.root;
+      } else {
+        _root = null;
+        debugPrient(
+          'FkImageCache resolve failed (${result.location}): ${result.error}',
+        );
+        reportFkCacheRootFailure('图片缓存目录不可写，无法保存图片', fallback: result);
       }
       if (_root != null) {
         await _writeNoMedia(_root!);
@@ -402,35 +408,22 @@ class FkImageCache {
         // Remove those so the cache is strictly "<group>/<id>/<file>" now.
         await _removeLegacyFlatFiles(_root!);
       }
-    } catch (e) {
-      debugPrient('FkImageCache resolve failed: $e');
+    } catch (e, stack) {
+      debugPrient('FkImageCache resolve failed: $e\n$stack');
       _root = null;
+      FkCacheAlerts.instance.report(
+        '图片缓存目录不可写，无法保存图片',
+        path: _rootOverride ?? effectiveFkCacheRoot(),
+        error: '$e',
+        location: 'lib/fk_ext/images/fk_image_cache.dart:FkImageCache._resolve',
+        stack: stack.toString(),
+      );
     }
     _resolved = true;
     _resolving = null;
     debugPrient('FkImageCache root=$rootLabel');
     return _root;
   }
-
-  Future<String?> _ensureWritable(String? path) async {
-    if (path == null || path.trim().isEmpty) {
-      return null;
-    }
-    try {
-      final dir = Directory(path);
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-      final probe = File('${dir.path}/.fk_image_probe');
-      await probe.writeAsString('ok', flush: true);
-      await probe.delete();
-      return dir.path;
-    } catch (e) {
-      debugPrient('FkImageCache not writable: $path ($e)');
-      return null;
-    }
-  }
-
   Future<void> _writeNoMedia(String root) async {
     try {
       final marker = File('$root/.nomedia');

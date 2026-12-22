@@ -100,15 +100,23 @@ class FkBlockList {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('屏蔽列表保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '屏蔽列表保存失败：缓存目录不可写',
+          location: 'lib/fk_ext/local/fk_block_list.dart:FkBlockList._persist',
+        );
         return;
       }
       final ids = _ids.toList()..sort();
       await File('$root/$_fileName')
           .writeAsString('${ids.join('\n')}\n', flush: true);
-    } catch (e) {
-      debugPrient('FkBlockList save failed: $e');
-      FkCacheAlerts.instance.report('屏蔽列表保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkBlockList save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '屏蔽列表保存失败：缓存目录不可写',
+        location: 'lib/fk_ext/local/fk_block_list.dart:FkBlockList._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/basic/background_update.dart';
 import 'package:jmcomic3/configs/daily_sign.dart';
+import 'package:jmcomic3/configs/fk_cache_debug.dart';
 import 'package:jmcomic3/configs/login.dart';
 import 'package:jmcomic3/configs/versions.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
@@ -14,6 +15,7 @@ import 'package:jmcomic3/screens/browser_screen.dart';
 import 'package:jmcomic3/screens/comic_search_screen.dart';
 import 'package:jmcomic3/screens/components/badge.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/screens/components/fk_cache_alert_dialog.dart';
 import 'package:jmcomic3/screens/components/floating_search_bar.dart';
 import 'package:jmcomic3/screens/components/jm_logo.dart';
 import 'package:jmcomic3/screens/user_screen.dart';
@@ -31,7 +33,9 @@ class AppScreen extends StatefulWidget {
 class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
   final _searchBarController = FloatingSearchBarController();
   Timer? _dailySignTimer;
-  StreamSubscription<String>? _cacheAlertSub;
+  StreamSubscription<FkCacheAlert>? _cacheAlertSub;
+  bool _cacheDialogVisible = false;
+  FkCacheAlert? _pendingCacheAlert;
 
   List<AppScreenData> _screens(BuildContext context) {
     final l10n = context.l10n;
@@ -57,9 +61,7 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     setBackgroundUpdateOpenListener(_onBackgroundUpdateOpenRequested);
     loginEvent.subscribe(_dailySignAccountChanged);
-    _cacheAlertSub = FkCacheAlerts.instance.stream.listen((message) {
-      if (mounted) defaultToast(context, message);
-    });
+    _cacheAlertSub = FkCacheAlerts.instance.stream.listen(_onCacheAlert);
     FkCacheRootMonitor.instance.start();
     FkTaskManager.instance.start();
     // Runs while idle and keeps running in the background: the user explicitly
@@ -74,6 +76,40 @@ class _AppScreenState extends State<AppScreen> with WidgetsBindingObserver {
       await checkDailySignStatus(context);
       if (!mounted) return;
       versionEvent.subscribe(_versionSub);
+    });
+  }
+
+  void _onCacheAlert(FkCacheAlert alert) {
+    if (!mounted) {
+      return;
+    }
+    if (!(alert.isError && currentFkCacheDebugEnabled())) {
+      defaultToast(context, alert.message);
+      return;
+    }
+    // Never open a dialog synchronously from a store write inside build.
+    if (_cacheDialogVisible) {
+      // Keep only the newest pending error while a dialog is already open.
+      _pendingCacheAlert = alert;
+      return;
+    }
+    _cacheDialogVisible = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _cacheDialogVisible = false;
+        _pendingCacheAlert = null;
+        return;
+      }
+      try {
+        await showFkCacheAlertDialog(context, alert);
+      } finally {
+        _cacheDialogVisible = false;
+        final next = _pendingCacheAlert;
+        _pendingCacheAlert = null;
+        if (next != null && mounted && currentFkCacheDebugEnabled()) {
+          _onCacheAlert(next);
+        }
+      }
     });
   }
 

@@ -78,6 +78,7 @@ Future<FkCacheTransferResult> _copyTree({
   FkCacheAlerts.instance.report(
     '$label开始：$source → $target',
     window: Duration.zero,
+    isError: false,
   );
   var files = 0;
   var bytes = 0;
@@ -90,6 +91,7 @@ Future<FkCacheTransferResult> _copyTree({
     FkCacheAlerts.instance.report(
       '$label中：$files 个文件 · ${_formatBytes(bytes)}',
       window: Duration.zero,
+      isError: false,
     );
   });
   try {
@@ -124,11 +126,19 @@ Future<FkCacheTransferResult> _copyTree({
     FkCacheAlerts.instance.report(
       '$label完成：$dirs 个目录、$files 个文件（${_formatBytes(bytes)}）',
       window: Duration.zero,
+      isError: false,
     );
     return FkCacheTransferResult(ok: true, files: files, bytes: bytes);
-  } catch (error) {
-    debugPrient('$label cache failed: $error');
-    FkCacheAlerts.instance.report('$label失败：$error', window: Duration.zero);
+  } catch (error, stack) {
+    debugPrient('$label cache failed: $error\n$stack');
+    FkCacheAlerts.instance.report(
+      '$label失败：$error',
+      window: Duration.zero,
+      path: target,
+      error: '$error',
+      location: 'lib/fk_ext/fk_cache_transfer.dart:_copyTree',
+      stack: stack.toString(),
+    );
     return FkCacheTransferResult(
       ok: false,
       files: files,

@@ -191,15 +191,25 @@ class FkSearchHistory {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('搜索历史保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '搜索历史保存失败：缓存目录不可写',
+          location:
+              'lib/fk_ext/search/fk_search_history.dart:FkSearchHistory._persist',
+        );
         return;
       }
       final data = [for (final entry in _items) entry.toJson()];
       await File('$root/$_fileName')
           .writeAsString(jsonEncode(data), flush: true);
-    } catch (e) {
-      debugPrient('FkSearchHistory save failed: $e');
-      FkCacheAlerts.instance.report('搜索历史保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkSearchHistory save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '搜索历史保存失败：缓存目录不可写',
+        location:
+            'lib/fk_ext/search/fk_search_history.dart:FkSearchHistory._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 

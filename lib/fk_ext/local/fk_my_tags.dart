@@ -120,11 +120,22 @@ class FkMyTags {
           } else {
             // Never overwrite a file we could not understand: keep it intact
             // and surface the problem instead of silently losing the tags.
-            FkCacheAlerts.instance.report('标签文件格式异常，已保留原文件');
+            FkCacheAlerts.instance.report(
+              '标签文件格式异常，已保留原文件',
+              path: file.path,
+              error: 'JSON 根节点为 ${decoded.runtimeType}，预期为 List',
+              location: 'lib/fk_ext/local/fk_my_tags.dart:FkMyTags._restore',
+            );
           }
-        } catch (e) {
-          debugPrient('FkMyTags decode failed: $e');
-          FkCacheAlerts.instance.report('标签文件读取失败，已保留原文件');
+        } catch (e, stack) {
+          debugPrient('FkMyTags decode failed: $e\n$stack');
+          FkCacheAlerts.instance.report(
+            '标签文件读取失败，已保留原文件',
+            path: file.path,
+            error: '$e',
+            location: 'lib/fk_ext/local/fk_my_tags.dart:FkMyTags._restore',
+            stack: stack.toString(),
+          );
         }
       }
     } catch (e) {
@@ -155,14 +166,22 @@ class FkMyTags {
     try {
       final root = await _root();
       if (root == null) {
-        FkCacheAlerts.instance.report('标签保存失败：缓存目录不可写');
+        reportFkCacheStoreFailure(
+          '标签保存失败：缓存目录不可写',
+          location: 'lib/fk_ext/local/fk_my_tags.dart:FkMyTags._persist',
+        );
         return;
       }
       await File('$root/$_fileName')
           .writeAsString(jsonEncode(_tags), flush: true);
-    } catch (e) {
-      debugPrient('FkMyTags save failed: $e');
-      FkCacheAlerts.instance.report('标签保存失败：缓存目录不可写');
+    } catch (e, stack) {
+      debugPrient('FkMyTags save failed: $e\n$stack');
+      reportFkCacheStoreFailure(
+        '标签保存失败：缓存目录不可写',
+        location: 'lib/fk_ext/local/fk_my_tags.dart:FkMyTags._persist',
+        error: e,
+        stack: stack,
+      );
     }
   }
 
