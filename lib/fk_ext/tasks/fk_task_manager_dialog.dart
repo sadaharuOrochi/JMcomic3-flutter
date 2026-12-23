@@ -639,7 +639,12 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         if (visible.isEmpty)
           _emptyText(
             context,
-            context.l10n.tr('暂无收藏，空闲任务没有需要加载的内容', en: 'No favorites'),
+            stats.computing
+                ? context.l10n.tr('正在计算收藏…', en: 'Scanning favorites…')
+                : context.l10n.tr(
+                    '没有需要加载的收藏（本次启动前已完整的不会显示）',
+                    en: 'No favorites need loading (already complete ones are hidden)',
+                  ),
           )
         else
           for (final favorite in visible)
@@ -690,8 +695,8 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         : favorite.required == 0 && favorite.failed == 0 && favorite.done
         ? context.l10n.tr('已完整缓存', en: 'Fully cached')
         : context.l10n.tr(
-            '共 ${favorite.total} · 需要 ${favorite.required} · 本次 ${favorite.loaded} · 失败 ${favorite.failed}',
-            en: '${favorite.total} total · ${favorite.required} needed · ${favorite.loaded} loaded · ${favorite.failed} failed',
+            '需要 ${favorite.required} · 本次 ${favorite.loaded} · 失败 ${favorite.failed}',
+            en: '${favorite.required} needed · ${favorite.loaded} loaded · ${favorite.failed} failed',
           );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -814,21 +819,23 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     );
   }
 
-  /// One segment per image: green = cached, red = failed, grey = remaining.
-  /// The bar always represents the favorite's total image count.
+  /// One segment per **needed** image: green = loaded this session,
+  /// red = failed, grey = still pending. The bar width is the number of images
+  /// that were missing when the favorite was scanned, not the total image
+  /// count (already cached images from previous launches are not shown).
   Widget _favoriteProgressBar(
     BuildContext context,
     FkIdleFavoriteStats favorite,
   ) {
-    final total = favorite.total;
-    if (total <= 0) {
+    final required = favorite.required;
+    if (required <= 0) {
       return const SizedBox.shrink();
     }
     final scheme = Theme.of(context).colorScheme;
-    final cachedBefore = (total - favorite.required).clamp(0, total).toInt();
-    final green = (cachedBefore + favorite.loaded).clamp(0, total).toInt();
-    final red = favorite.failed.clamp(0, total - green).toInt();
-    final pending = (total - green - red).clamp(0, total).toInt();
+    final green = favorite.loaded.clamp(0, required).toInt();
+    final afterGreen = required - green;
+    final red = favorite.failed.clamp(0, afterGreen).toInt();
+    final pending = required - green - red;
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: ClipRRect(

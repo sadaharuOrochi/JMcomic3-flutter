@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 
+import 'db/fk_db.dart';
+import 'db/fk_db_backup.dart';
 import 'fk_cache_alerts.dart';
 
 /// Result of a cache import/export run.
@@ -23,17 +25,38 @@ class FkCacheTransferResult {
 
 /// Copies every file under [sourcePath] into the cache root, overwriting files
 /// with the same relative name.
-Future<FkCacheTransferResult> importFkCacheFrom(String sourcePath) {
-  return _copyTree(
-    sourcePath: sourcePath,
-    targetPath: effectiveFkCacheRoot(),
-    label: '导入',
-  );
+Future<FkCacheTransferResult> importFkCacheFrom(String sourcePath) async {
+  FkDbBackup.instance.stop();
+  FkDb.instance.checkpoint();
+  FkDb.instance.close();
+  try {
+    return await _copyTree(
+      sourcePath: sourcePath,
+      targetPath: effectiveFkCacheRoot(),
+      label: '导入',
+    );
+  } finally {
+    final root = effectiveFkCacheRoot();
+    if (root.isNotEmpty) {
+      for (final suffix in const ['-wal', '-shm']) {
+        try {
+          final journal = File(
+            '$root${Platform.pathSeparator}jmcache.db$suffix',
+          );
+          if (await journal.exists()) {
+            await journal.delete();
+          }
+        } catch (_) {}
+      }
+    }
+    await FkDb.instance.ensureOpen();
+  }
 }
 
 /// Copies every cache file into [targetPath], overwriting files with the same
 /// relative name.
-Future<FkCacheTransferResult> exportFkCacheTo(String targetPath) {
+Future<FkCacheTransferResult> exportFkCacheTo(String targetPath) async {
+  FkDb.instance.checkpoint();
   return _copyTree(
     sourcePath: effectiveFkCacheRoot(),
     targetPath: targetPath,
@@ -103,6 +126,10 @@ Future<FkCacheTransferResult> _copyTree({
       if (relative.isEmpty) {
         continue;
       }
+      if (_isJournalOrTemporary(relative)) {
+        // Never copy a live WAL/SHM pair or a half-written temporary file.
+        continue;
+      }
       final destination = '$target/$relative';
       if (entity is Directory) {
         await Directory(destination).create(recursive: true);
@@ -164,8 +191,18 @@ String _relativePath(String path, String base) {
   return '';
 }
 
-String _formatBytes(int bytes) {
-  if (bytes <= 0) {
+bool _isJournalOrTemporary(String relative) {
+  final name = relative.replaceAll(r'\', '/');
+  if (name.endsWith('-wal') || name.endsWith('-shm')) {
+    return true;
+  }
+  if (name.endsWith('.tmp') || name.endsWith('.restore.tmp')) {
+    return true;
+  }
+  return false;
+}
+
+String _formatBytes(int bytes) {  if (bytes <= 0) {
     return '0 B';
   }
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

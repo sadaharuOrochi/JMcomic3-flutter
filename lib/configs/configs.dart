@@ -26,7 +26,11 @@ import 'package:jmcomic3/configs/web_dav_sync_switch.dart';
 import 'package:jmcomic3/configs/web_dav_url.dart';
 import 'package:jmcomic3/configs/web_dav_username.dart';
 import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db_backup.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db_settings.dart';
 import 'package:jmcomic3/fk_ext/fk_migrate.dart';
+import 'package:jmcomic3/fk_ext/images/fk_comic_image_counts.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 import 'package:jmcomic3/fk_ext/local/fk_block_list.dart';
@@ -79,6 +83,10 @@ Future initConfigs(BuildContext context) async {
   await initVersion();
   await initApiHost();
   await initCdnHost();
+  // The bridge is ready now: open the local database (importing legacy files
+  // on first launch) before any store reads its data.
+  await FkDb.instance.init();
+  await initFkDbBackupSettings();
   // These independent local preferences have no ordering or platform effects.
   await Future.wait([
     initPagerControllerMode(),
@@ -98,6 +106,7 @@ Future initConfigs(BuildContext context) async {
     FkBlockList.instance.init(),
     FkDataCache.instance.init(),
     FkImageCacheIndex.instance.init(),
+    FkComicImageCounts.instance.init(),
     FkSearchHistory.instance.init(),
     FkMyTags.instance.init(),
     FkViewLog.instance.init(),
@@ -107,6 +116,8 @@ Future initConfigs(BuildContext context) async {
     initPagerStatusExpanded(),
     initMyTagInsertIndex(),
   ]);
+  // Backups run in the background; they never block entering the app.
+  unawaited(FkDbBackup.instance.onAppStarted());
   // Caches under the shared JMC directory are solidified: never run an
   // automatic cleanup. Manual deletion lives in the cache list / image cache
   // screens only.

@@ -1,29 +1,40 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
-import 'package:jmcomic3/basic/methods.dart';
 
+import '../db/fk_list_dao.dart';
 import 'fk_list_disk.dart';
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
 import 'fk_list_policy.dart';
-import 'fk_list_segment.dart';
 
 /// Everything cached for one list identity.
+///
+/// The cache is a **membership set keyed by comic id**, not a positional
+/// snapshot: [entries] are ordered locally by publish/update time. Adding a new
+/// comic at the server head therefore never shifts or invalidates the rows that
+/// are already cached.
 class FkSlot {
   FkSlot(this.identity);
 
   final FkListIdentity identity;
 
-  /// Independent contiguous runs, ascending by [FkSegment.startRank].
-  List<FkSegment> segments = [];
+  /// Locally sorted by `update_at DESC, addtime DESC, id DESC`.
+  List<FkListEntry> entries = [];
 
   int total = 0;
   int pageSize = browseComicPageSize;
   int? redirectAid;
+  int? controlPage;
+
+  /// Highest server page fetched so far; 0 means none.
+  int nextServerPage = 0;
+
+  /// True once the sequential fetch reached the server end.
+  bool complete = false;
+
   DateTime updatedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// When this slot first became visible in the current installation.
@@ -33,75 +44,67 @@ class FkSlot {
   bool loading = false;
   bool dirty = false;
 
+  /// Bumped on every mutation of [entries]. A flush only clears [dirty] when
+  /// the version it wrote is still current, so a page that arrives while the
+  /// previous write is in flight is never marked as saved.
+  int dirtyVersion = 0;
+
   int hits = 0;
   int misses = 0;
 
-  /// Pages the backend has answered for this slot, mapped to the number of
-  /// comics it returned. A short or empty batch is authoritative: it tells the
-  /// pager that this page really ends there instead of waiting forever for a
-  /// full page that will never arrive.
-  final Map<int, int> pageLengths = {};
-
-  /// Where each page's data came from, used for the list's page header tag.
+  /// Where each local page's data came from, used for the list's page header
+  /// tag. The tag is advisory only; the rows themselves are always id-keyed.
   final Map<int, FkPageOrigin> pageOrigins = {};
-
-  /// Page last picked from the debug control tab, kept so it stays highlighted.
-  int? controlPage;
 
   final FkPreloadState preload = FkPreloadState();
 
-  int get entryCount =>
-      segments.fold(0, (sum, segment) => sum + segment.length);
+  int get entryCount => entries.length;
 
-  int get lowestRank => segments.isEmpty ? 0 : segments.first.startRank;
-
-  bool get isEmpty => segments.isEmpty;
+  bool get isEmpty => entries.isEmpty;
 
   /// Origin of [page]; unknown pages are treated as freshly preloaded.
   FkPageOrigin originOf(int page) => pageOrigins[page] ?? FkPageOrigin.preload;
 
-  /// Every cached entry in rank order, used when persisting.
-  List<FkListEntry> flatEntries() => [
-    for (final segment in segments) ...segment.entries,
-  ];
+  /// Every cached entry, already in local order.
+  List<FkListEntry> flatEntries() => entries;
 
-  List<List<int>> segmentRanges() => [
-    for (final segment in segments) [segment.startRank, segment.endRank],
-  ];
+  /// Kept for the debug dialog: the membership set is one dense local range.
+  List<List<int>> segmentRanges() =>
+      entries.isEmpty ? const [] : [
+        [0, entries.length - 1],
+      ];
 
-  /// How many comics rank `(page - 1) * pageSize` onwards must hold before the
-  /// page can be served.
+  /// How many rows a local page is expected to show.
   ///
-  /// Three sources, most trustworthy first:
-  /// * an already answered page: the backend said how many it returns, and the
-  ///   last page of a list is legitimately short;
-  /// * the reported total, which clips the tail;
-  /// * a full [pageSize] while nothing is known yet.
+  /// The server total clips the last page. When the sequential fetch has not
+  /// reached the end yet, a partially filled local page is not considered
+  /// complete: another server page may still add rows above it.
   int expectedCount(int page) {
-    final known = pageLengths[page];
-    if (known != null) {
-      return known;
+    final offset = (page - 1) * pageSize;
+    var wanted = pageSize;
+    if (total > 0) {
+      final left = total - offset;
+      if (left < wanted) {
+        wanted = left < 0 ? 0 : left;
+      }
     }
-    if (total <= 0) {
-      return pageSize;
+    if (complete) {
+      final localLeft = entries.length - offset;
+      if (localLeft < wanted) {
+        wanted = localLeft < 0 ? 0 : localLeft;
+      }
     }
-    final left = total - (page - 1) * pageSize;
-    if (left < pageSize) {
-      return left < 0 ? 0 : left;
-    }
-    return pageSize;
+    return wanted;
   }
 }
 
-/// Multi-list store: LRU slots, TTL expiry, segment merging and disk sync.
+/// Multi-list store: LRU slots, segment-free membership rows and disk sync.
 ///
 /// Reads are synchronous once a slot is loaded, because the pager asks for a
 /// page during build. Persistence is fire-and-forget so a slow disk can never
 /// delay a list.
 class FkListStore {
   FkListStore({FkListDisk? disk}) : disk = disk ?? FkListDisk();
-
-  static const _indexKey = 'fkListCacheIndex';
 
   final FkListDisk disk;
 
@@ -113,6 +116,10 @@ class FkListStore {
   bool _initialized = false;
   Future<void>? _initializing;
   Timer? _saveTimer;
+  Timer? _indexTimer;
+  Timer? _retryTimer;
+  bool _flushing = false;
+  bool _flushQueued = false;
 
   Future<void> init() {
     if (_initialized) {
@@ -123,29 +130,22 @@ class FkListStore {
 
   Future<void> _restoreIndex() async {
     try {
-      final raw = await methods.loadProperty(_indexKey);
-      final decoded = raw.isEmpty ? null : jsonDecode(raw);
-      if (decoded is Map && decoded['slots'] is List) {
-        for (final item in decoded['slots'] as List) {
-          if (item is! Map) {
-            continue;
-          }
-          final key = '${item['k'] ?? ''}';
-          final identity = FkListIdentity.fromKey(key);
-          if (identity == null) {
-            continue;
-          }
-          final pageSize = _int(item['p']);
-          final redirectAid = _int(item['ra']);
-          final controlPage = _int(item['c']);
-          _slots[key] = FkSlot(identity)
-            ..total = _int(item['t'])
-            ..pageSize = pageSize > 0 ? pageSize : browseComicPageSize
-            ..redirectAid = redirectAid > 0 ? redirectAid : null
-            ..controlPage = controlPage > 0 ? controlPage : null
-            ..updatedAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']))
-            ..createdAt = DateTime.fromMillisecondsSinceEpoch(_int(item['u']));
-        }
+      final rows = FkListDao.instance.slots();
+      for (final row in rows) {
+        final identity = row.identity;
+        _slots[identity.key] = FkSlot(identity)
+          ..total = row.total
+          ..pageSize = row.pageSize > 0 ? row.pageSize : browseComicPageSize
+          ..redirectAid = row.redirectAid != null && row.redirectAid! > 0
+              ? row.redirectAid
+              : null
+          ..controlPage = row.controlPage != null && row.controlPage! > 0
+              ? row.controlPage
+              : null
+          ..nextServerPage = row.nextServerPage
+          ..complete = row.complete
+          ..updatedAt = DateTime.fromMillisecondsSinceEpoch(row.updatedAt)
+          ..createdAt = DateTime.fromMillisecondsSinceEpoch(row.updatedAt);
       }
     } catch (e) {
       debugPrient('FkListStore index restore failed: $e');
@@ -174,38 +174,23 @@ class FkListStore {
   /// All live list slots, used by the data-cache management screen.
   List<FkSlot> get slots => List.unmodifiable(_slots.values);
 
-  /// Page numbers the cache can serve completely right now, ascending.
-  ///
-  /// Driven by the segment ranges, so the debug control tab shows exactly the
-  /// pages that can be opened without waiting for the preload engine.
+  /// Local page numbers the cache can serve completely right now, ascending.
   List<int> cachedPages(FkSlot slot) {
-    if (slot.segments.isEmpty || slot.pageSize <= 0) {
+    if (slot.entries.isEmpty || slot.pageSize <= 0) {
       return const [];
     }
-    var highestRank = 0;
-    for (final segment in slot.segments) {
-      if (segment.endRank > highestRank) {
-        highestRank = segment.endRank;
-      }
+    var maxPage = slot.entries.length ~/ slot.pageSize;
+    if (slot.entries.length % slot.pageSize != 0 && slot.complete) {
+      maxPage += 1;
     }
-    final maxPage = highestRank ~/ slot.pageSize + 1;
-    final pages = <int>[];
-    for (var page = 1; page <= maxPage; page++) {
-      if (coversFullPage(slot, page)) {
-        pages.add(page);
-      }
-    }
-    return pages;
+    return [for (var page = 1; page <= maxPage; page++) page];
   }
 
   /// Remembers the page last picked in the debug control tab.
   void markControlPage(FkSlot slot, int page) {
     slot.controlPage = page;
     _notify();
-    _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 400), () {
-      unawaited(_persistIndex());
-    });
+    _scheduleIndexSave();
   }
 
   /// Drops the slot for [identity] and rewrites the bookkeeping index.
@@ -223,8 +208,9 @@ class FkListStore {
     slot.loading = true;
     try {
       final payload = await disk.read(slot.identity);
-      if (payload != null && slot.segments.isEmpty) {
-        slot.segments = _rebuildSegments(payload);
+      if (payload != null && slot.entries.isEmpty) {
+        slot.entries = List<FkListEntry>.from(payload.entries)
+          ..sort(compareFkListEntries);
         if (slot.total == 0) {
           slot.total = payload.total;
         }
@@ -236,7 +222,6 @@ class FkListStore {
             payload.updatedAt,
           );
         }
-        _sortSegments(slot);
         _markDiskOrigins(slot);
       }
     } catch (e) {
@@ -253,151 +238,87 @@ class FkListStore {
     }
   }
 
-  /// Marks the pages that the persisted payload already covered as [cache].
-  ///
-  /// Anything the preload engine fetches later overwrites the mark, so the list
-  /// header tells "restored from disk" and "fetched this session" apart.
+  /// Marks the local pages covered by the persisted payload as [cache].
   void _markDiskOrigins(FkSlot slot) {
     for (final page in cachedPages(slot)) {
       slot.pageOrigins[page] = FkPageOrigin.cache;
     }
   }
 
-  List<FkSegment> _rebuildSegments(FkDiskPayload payload) {
-    final result = <FkSegment>[];
-    if (payload.segmentRanges.isEmpty) {
-      final stored = payload.entries;
-      return stored.isEmpty ? const [] : [FkSegment.fromStored(stored)];
-    }
-    for (final range in payload.segmentRanges) {
-      final from = range[0];
-      final to = range.length > 1 ? range[1] : from;
-      final slice = [
-        for (final entry in payload.entries)
-          if (entry.rank >= from && entry.rank <= to) entry,
-      ];
-      if (slice.isNotEmpty) {
-        result.add(FkSegment.fromStored(slice));
-      }
-    }
-    if (result.isEmpty && payload.entries.isNotEmpty) {
-      result.add(FkSegment.fromStored(payload.entries));
-    }
-    return result;
-  }
-
-  /// Merges one fetched page into the slot.
-  void ingest(FkSlot slot, int page, ComicsResponse response) {
+  /// Merges one fetched server page into the membership set.
+  ///
+  /// Rows are keyed by comic id: a duplicate replaces the previous row, and no
+  /// existing row is ever removed. The list is re-sorted locally afterwards.
+  void ingest(FkSlot slot, ComicsResponse response) {
     if (response.total > 0) {
       slot.total = response.total;
     }
-    // The first page defines the page size for the whole list; adopting a
-    // later value would shift every already cached rank.
     final reported = response.pageSize ?? 0;
-    if (reported > 0 && slot.entryCount == 0) {
+    if (reported > 0 && slot.nextServerPage == 0 && slot.entries.isEmpty) {
       slot.pageSize = reported;
     }
-    final offset = (page - 1) * slot.pageSize;
-    final batch = <FkListEntry>[
-      for (var i = 0; i < response.content.length; i++)
-        FkListEntry.fromComic(response.content[i], rank: offset + i),
-    ];
+    final byId = <int, FkListEntry>{
+      for (final entry in slot.entries) entry.id: entry,
+    };
+    for (final comic in response.content) {
+      final id = comic.id;
+      if (id <= 0) {
+        continue;
+      }
+      byId[id] = FkListEntry.fromComic(comic);
+    }
+    final merged = byId.values.toList()..sort(compareFkListEntries);
+    slot.entries = merged;
     slot.updatedAt = DateTime.now();
-    slot.pageLengths[page] = batch.length;
-    slot.pageOrigins[page] = FkPageOrigin.preload;
-    if (batch.isEmpty) {
-      // End of the list: remember it so preloading stops instead of re-asking.
-      if (slot.total == 0 && page > 1) {
-        slot.total = offset;
-      }
-      _notify();
-      return;
-    }
-
-    final fresh = FkSegment.fromPage(batch, startRank: offset);
-    final kept = <FkSegment>[];
-    var merged = fresh;
-    for (final segment in slot.segments) {
-      if (segment.overlaps(merged) || segment.touches(merged)) {
-        // The batch that just arrived is newer, so it wins on shared ranks.
-        merged = segment.merge(merged);
-      } else {
-        kept.add(segment);
-      }
-    }
-    kept.add(merged);
-    kept.sort((a, b) => a.startRank.compareTo(b.startRank));
-    // Deepest runs are the least useful: drop those first.
-    while (kept.length > fkMaxSegments) {
-      kept.removeLast();
-    }
-    slot.segments = kept;
     slot.dirty = true;
+    slot.dirtyVersion += 1;
     _notify();
     _scheduleSave();
   }
 
-  /// Entries for ranks `[from, from + count)`, filling across segment gaps.
-  ///
-  /// Returns fewer than [count] entries when the cache does not have them yet;
-  /// an empty result means the page is a total miss.
-  List<FkListEntry> readRange(FkSlot slot, int from, int count) {
-    if (count <= 0 || slot.segments.isEmpty) {
-      return const [];
+  /// Records sequential server-fetch progress.
+  void markServerPage(FkSlot slot, int page, {required bool complete}) {
+    if (page > slot.nextServerPage) {
+      slot.nextServerPage = page;
     }
-    final to = from + count - 1;
-    final result = <FkListEntry>[];
-    for (final segment in slot.segments) {
-      if (segment.endRank < from) {
-        continue;
-      }
-      if (segment.startRank > to) {
-        break;
-      }
-      for (final entry in segment.entries) {
-        if (entry.rank >= from && entry.rank <= to) {
-          result.add(entry);
-          if (result.length >= count) {
-            return result;
-          }
-        }
-      }
+    if (complete) {
+      slot.complete = true;
     }
-    return result;
+    slot.updatedAt = DateTime.now();
+    _notify();
+    _scheduleIndexSave();
   }
 
-  /// True when the cache holds every entry [page] can ever have.
-  ///
-  /// Uses [FkSlot.expectedCount], so a page the backend already answered with a
-  /// short batch counts as complete instead of being re-requested forever.
-  bool coversFullPage(FkSlot slot, int page) {
-    final offset = (page - 1) * slot.pageSize;
-    final wanted = slot.expectedCount(page);
-    if (wanted == 0) {
-      return true;
+  /// Reopens the sequential fetch after the server list grew or shifted.
+  void markIncomplete(FkSlot slot, {bool resetCursor = false}) {
+    slot.complete = false;
+    if (resetCursor) {
+      slot.nextServerPage = 0;
     }
-    final present = <int>{
-      for (final entry in readRange(slot, offset, wanted)) entry.rank,
-    };
-    for (var i = 0; i < wanted; i++) {
-      if (!present.contains(offset + i)) {
-        return false;
-      }
+    _notify();
+    _scheduleIndexSave();
+  }
+
+  /// Entries for local ranks `[from, from + count)`.
+  List<FkListEntry> readRange(FkSlot slot, int from, int count) {
+    if (count <= 0 || from < 0 || from >= slot.entries.length) {
+      return const [];
     }
-    return true;
+    final end = (from + count).clamp(0, slot.entries.length);
+    return slot.entries.sublist(from, end);
   }
 
   void clearAll() {
     _slots.clear();
     _saveTimer?.cancel();
     _saveTimer = null;
+    _indexTimer?.cancel();
+    _indexTimer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _flushQueued = false;
     _notify();
     unawaited(_persistIndex());
-  }
-
-  void _sortSegments(FkSlot slot) {
-    slot.segments = List<FkSegment>.from(slot.segments)
-      ..sort((a, b) => a.startRank.compareTo(b.startRank));
   }
 
   void _trimSlots() {
@@ -405,6 +326,12 @@ class FkListStore {
       String? oldestKey;
       DateTime? oldest;
       for (final entry in _slots.entries) {
+        // Never evict a slot with unwritten rows: losing it would silently
+        // drop data that was already counted as cached. Clean slots can be
+        // reloaded from SQLite on demand.
+        if (entry.value.dirty) {
+          continue;
+        }
         final at = entry.value.updatedAt;
         if (oldest == null || at.isBefore(oldest)) {
           oldest = at;
@@ -425,59 +352,92 @@ class FkListStore {
     });
   }
 
+  void _scheduleIndexSave() {
+    _indexTimer?.cancel();
+    _indexTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_persistIndex());
+    });
+  }
+
+  void _scheduleRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = Timer(const Duration(seconds: 5), () {
+      unawaited(_flushDirty());
+    });
+  }
+
+  /// Persists dirty slots now and waits for the write to finish.
+  Future<void> flushNow() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    await _flushDirty();
+  }
+
   Future<void> _flushDirty() async {
-    final dirty = [
-      for (final slot in _slots.values)
-        if (slot.dirty) slot,
-    ];
-    for (final slot in dirty) {
-      slot.dirty = false;
-      await disk.write(
-        slot.identity,
-        slot.flatEntries(),
-        segmentRanges: slot.segmentRanges(),
-        total: slot.total,
-        pageSize: slot.pageSize,
-        updatedAt: slot.updatedAt.millisecondsSinceEpoch,
-      );
+    if (_flushing) {
+      _flushQueued = true;
+      return;
     }
-    await _persistIndex();
+    _flushing = true;
+    var failed = false;
+    try {
+      final dirty = [
+        for (final slot in _slots.values)
+          if (slot.dirty) slot,
+      ];
+      for (final slot in dirty) {
+        final version = slot.dirtyVersion;
+        final entries = List<FkListEntry>.from(slot.entries);
+        final ok = await disk.write(
+          slot.identity,
+          entries,
+          total: slot.total,
+          pageSize: slot.pageSize,
+          nextServerPage: slot.nextServerPage,
+          complete: slot.complete,
+          updatedAt: slot.updatedAt.millisecondsSinceEpoch,
+        );
+        if (ok) {
+          // A page may have landed while the write was in flight; only clear
+          // dirty when the persisted snapshot is still the newest one.
+          if (slot.dirtyVersion == version) {
+            slot.dirty = false;
+          }
+        } else {
+          failed = true;
+        }
+      }
+      await _persistIndex();
+    } finally {
+      _flushing = false;
+      if (failed) {
+        _scheduleRetry();
+      }
+      if (_flushQueued) {
+        _flushQueued = false;
+        _scheduleSave();
+      }
+    }
   }
 
   Future<void> _persistIndex() async {
     try {
-      final payload = {
-        'v': 1,
-        'slots': [
-          for (final slot in _slots.values)
-            {
-              'k': slot.identity.key,
-              't': slot.total,
-              'p': slot.pageSize,
-              'ra': slot.redirectAid ?? 0,
-              'c': slot.controlPage ?? 0,
-              'u': slot.updatedAt.millisecondsSinceEpoch,
-            },
-        ],
-      };
-      await methods.saveProperty(_indexKey, jsonEncode(payload));
+      for (final slot in _slots.values) {
+        FkListDao.instance.updateSlotMeta(
+          slot.identity,
+          total: slot.total,
+          pageSize: slot.pageSize,
+          redirectAid: slot.redirectAid,
+          controlPage: slot.controlPage,
+          nextServerPage: slot.nextServerPage,
+          complete: slot.complete,
+          updatedAt: slot.updatedAt.millisecondsSinceEpoch,
+        );
+      }
     } catch (e) {
       debugPrient('FkListStore index save failed: $e');
     }
   }
 
   void _notify() => revision.value = revision.value + 1;
-}
-
-int _int(dynamic value) {
-  if (value is int) {
-    return value;
-  }
-  if (value is num) {
-    return value.toInt();
-  }
-  if (value is String) {
-    return int.tryParse(value.trim()) ?? 0;
-  }
-  return 0;
 }

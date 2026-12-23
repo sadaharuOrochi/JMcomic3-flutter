@@ -1,25 +1,20 @@
-import 'dart:async';
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
 
-import '../fk_cache_alerts.dart';
-import '../list_cache/fk_list_disk.dart';
+import '../db/fk_db.dart';
+import '../db/fk_local_dao.dart';
 
 /// Permanently hidden comics.
 ///
-/// The ids live in `<cache root>/block.bin`, one decimal id per line. Blocked
-/// entries are filtered from browse/search lists, the local view log and the
-/// per-comic detail cache. There is intentionally no in-app management screen.
+/// Ids live in the local `block_list` table and the `comic.is_blocked` flag.
+/// Blocked entries are filtered from browse/search lists, the local view log
+/// and the per-comic detail cache. There is intentionally no in-app management
+/// screen.
 class FkBlockList {
-  FkBlockList({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+  FkBlockList();
 
   static final FkBlockList instance = FkBlockList();
 
-  static const _fileName = 'block.bin';
-
-  final FkListDisk _disk;
   final Set<int> _ids = <int>{};
 
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -38,7 +33,7 @@ class FkBlockList {
 
   bool contains(int id) => _ids.contains(id);
 
-  /// Drops the in-memory copy and re-reads the file.
+  /// Drops the in-memory copy and re-reads from the database.
   Future<void> reload() async {
     _ids.clear();
     _loaded = false;
@@ -53,71 +48,29 @@ class FkBlockList {
     }
     await init();
     if (_ids.add(id)) {
+      FkLocalDao.instance.setBlocked(id, true);
       _bump();
-      await _persist();
     }
   }
 
   Future<void> unblock(int id) async {
     await init();
     if (_ids.remove(id)) {
+      FkLocalDao.instance.setBlocked(id, false);
       _bump();
-      await _persist();
     }
   }
 
   Future<void> _restore() async {
     try {
-      final root = await _root();
-      if (root == null) {
-        _loading = null;
-        return;
-      }
-      final file = File('$root/$_fileName');
-      if (await file.exists()) {
-        final lines = await file.readAsLines();
-        for (final line in lines) {
-          final id = int.tryParse(line.trim());
-          if (id != null && id > 0) {
-            _ids.add(id);
-          }
-        }
-      }
+      await FkDb.instance.init();
+      _ids.addAll(FkLocalDao.instance.blockedIds());
     } catch (e) {
       debugPrient('FkBlockList restore failed: $e');
     }
     _loaded = true;
     _loading = null;
     _bump();
-  }
-
-  Future<String?> _root() async {
-    await _disk.ensureReady();
-    return _disk.rootPath;
-  }
-
-  Future<void> _persist() async {
-    try {
-      final root = await _root();
-      if (root == null) {
-        reportFkCacheStoreFailure(
-          '屏蔽列表保存失败：缓存目录不可写',
-          location: 'lib/fk_ext/local/fk_block_list.dart:FkBlockList._persist',
-        );
-        return;
-      }
-      final ids = _ids.toList()..sort();
-      await File('$root/$_fileName')
-          .writeAsString('${ids.join('\n')}\n', flush: true);
-    } catch (e, stack) {
-      debugPrient('FkBlockList save failed: $e\n$stack');
-      reportFkCacheStoreFailure(
-        '屏蔽列表保存失败：缓存目录不可写',
-        location: 'lib/fk_ext/local/fk_block_list.dart:FkBlockList._persist',
-        error: e,
-        stack: stack,
-      );
-    }
   }
 
   void _bump() {

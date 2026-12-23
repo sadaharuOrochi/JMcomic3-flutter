@@ -1,29 +1,21 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 
-import '../fk_cache_alerts.dart';
-import '../list_cache/fk_list_disk.dart';
+import '../db/fk_db.dart';
+import '../db/fk_local_dao.dart';
 
-/// Local, offline-first search history.
-///
-/// The backend keeps its own copy, but the panel must stay usable when the
-/// backend/network is unavailable, so entries are persisted as JSON next to the
-/// list cache and shown immediately when the search bar opens.
+/// Local, offline-first search history stored in the SQLite database.
 class FkSearchHistory {
-  FkSearchHistory({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+  FkSearchHistory();
 
   static final FkSearchHistory instance = FkSearchHistory();
 
-  static const _fileName = 'search_history.bin';
   static const _limit = 50;
 
-  final FkListDisk _disk;
   final List<SearchHistory> _items = [];
 
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -127,7 +119,7 @@ class FkSearchHistory {
     }
   }
 
-  /// Drops the in-memory copy and re-reads from the cache root.
+  /// Drops the in-memory copy and re-reads from the database.
   Future<void> reload() async {
     _items.clear();
     _loaded = false;
@@ -138,34 +130,8 @@ class FkSearchHistory {
 
   Future<void> _restore() async {
     try {
-      final root = await _root();
-      if (root == null) {
-        _loading = null;
-        return;
-      }
-      var file = File('$root/$_fileName');
-      if (!await file.exists()) {
-        final legacy = File('$root/search_history.json');
-        if (await legacy.exists()) {
-          file = legacy;
-        }
-      }
-      if (await file.exists()) {
-        final decoded = jsonDecode(await file.readAsString());
-        if (decoded is List) {
-          for (final item in decoded) {
-            if (item is! Map) {
-              continue;
-            }
-            final entry = SearchHistory.fromJson(
-              item.map((key, value) => MapEntry('$key', value)),
-            );
-            if (entry.searchQuery.trim().isNotEmpty) {
-              _items.add(entry);
-            }
-          }
-        }
-      }
+      await FkDb.instance.init();
+      _items.addAll(FkLocalDao.instance.searchHistory());
     } catch (e) {
       debugPrient('FkSearchHistory restore failed: $e');
     }
@@ -174,43 +140,11 @@ class FkSearchHistory {
     _bump();
   }
 
-  Future<String?> _root() async {
-    await _disk.ensureReady();
-    return _disk.rootPath;
-  }
-
   void _saveSoon() {
     _saveTimer?.cancel();
-    _saveTimer = Timer(
-      const Duration(milliseconds: 250),
-      () => unawaited(_persist()),
-    );
-  }
-
-  Future<void> _persist() async {
-    try {
-      final root = await _root();
-      if (root == null) {
-        reportFkCacheStoreFailure(
-          '搜索历史保存失败：缓存目录不可写',
-          location:
-              'lib/fk_ext/search/fk_search_history.dart:FkSearchHistory._persist',
-        );
-        return;
-      }
-      final data = [for (final entry in _items) entry.toJson()];
-      await File('$root/$_fileName')
-          .writeAsString(jsonEncode(data), flush: true);
-    } catch (e, stack) {
-      debugPrient('FkSearchHistory save failed: $e\n$stack');
-      reportFkCacheStoreFailure(
-        '搜索历史保存失败：缓存目录不可写',
-        location:
-            'lib/fk_ext/search/fk_search_history.dart:FkSearchHistory._persist',
-        error: e,
-        stack: stack,
-      );
-    }
+    _saveTimer = Timer(const Duration(milliseconds: 250), () {
+      FkLocalDao.instance.replaceSearchHistory(_items);
+    });
   }
 
   void _bump() {

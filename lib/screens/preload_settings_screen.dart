@@ -6,6 +6,9 @@ import 'package:jmcomic3/configs/fk_cache_debug.dart';
 import 'package:jmcomic3/configs/fk_cache_root_setting.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
 import 'package:jmcomic3/configs/my_tag_insert_index.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db_backup.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db_init.dart';
+import 'package:jmcomic3/fk_ext/db/fk_db_settings.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_transfer.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
@@ -13,6 +16,7 @@ import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/file_actions.dart';
 import 'package:jmcomic3/screens/components/fk_cache_permission_button.dart';
+import 'package:jmcomic3/screens/db_backup_list_screen.dart';
 
 class PreloadSettingsScreen extends StatefulWidget {
   const PreloadSettingsScreen({super.key});
@@ -22,6 +26,8 @@ class PreloadSettingsScreen extends StatefulWidget {
 }
 
 class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
+  bool _dbBusy = false;
+
   Future<int?> _askNumber({
     required String title,
     required int current,
@@ -245,6 +251,104 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     );
   }
 
+  Future<void> _editDbInterval() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('定时备份间隔（分钟）', en: 'Backup interval (min)'),
+      current: currentFkDbBackupIntervalMinutes(),
+      min: fkDbBackupIntervalMin,
+      max: fkDbBackupIntervalMax,
+    );
+    if (value == null) return;
+    await setFkDbBackupIntervalMinutes(value);
+    FkDbBackup.instance.restartTimer();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editDbMaxCount() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('备份数量上限', en: 'Backup count limit'),
+      current: currentFkDbBackupMaxCount(),
+      min: fkDbBackupMaxCountMin,
+      max: fkDbBackupMaxCountMax,
+    );
+    if (value == null) return;
+    await setFkDbBackupMaxCount(value);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _backupNow() async {
+    if (_dbBusy) return;
+    setState(() => _dbBusy = true);
+    final entry = await FkDbBackup.instance.backupNow(reason: 'manual');
+    if (!mounted) return;
+    setState(() => _dbBusy = false);
+    defaultToast(
+      context,
+      entry == null
+          ? context.l10n.tr('备份失败', en: 'Backup failed')
+          : context.l10n.tr(
+              '备份成功：${entry.name}',
+              en: 'Backup created: ${entry.name}',
+            ),
+    );
+  }
+
+  Future<void> _openBackupList() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const DbBackupListScreen(),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _initializeDatabase() async {
+    if (_dbBusy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(context.l10n.tr('初始化数据库', en: 'Initialize database')),
+        content: Text(
+          context.l10n.tr(
+            '初始化会从当前缓存文件重建数据库并覆盖现有数据，是否继续？\n执行前会自动备份当前数据库。',
+            en: 'Rebuilding the database from the current cache files will overwrite existing data. Continue?\nThe current database is backed up first.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(context.l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(context.l10n.tr('初始化', en: 'Initialize')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _dbBusy = true);
+    try {
+      final result = await FkDbInitService.initializeNow();
+      if (!mounted) return;
+      defaultToast(
+        context,
+        context.l10n.tr(
+          '初始化完成：导入 ${result.imported} 条，跳过 ${result.skipped} 条',
+          en: 'Initialized: imported ${result.imported}, skipped ${result.skipped}',
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      defaultToast(
+        context,
+        context.l10n.tr('初始化失败：$error', en: 'Initialization failed: $error'),
+      );
+    } finally {
+      if (mounted) setState(() => _dbBusy = false);
+    }
+  }
+
   Widget _sectionHeader(String title) {
     final theme = Theme.of(context);
     return Padding(
@@ -445,6 +549,77 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               ),
             ),
             onTap: _editMyTagInsertIndex,
+          ),
+          const Divider(height: 1),
+          _sectionHeader(l10n.tr('数据库', en: 'Database')),
+          ListTile(
+            leading: const Icon(Icons.timer_outlined),
+            title: Text(l10n.tr('定时备份间隔', en: 'Backup interval')),
+            subtitle: Text(
+              l10n.tr(
+                '每 ${currentFkDbBackupIntervalMinutes()} 分钟备份一次数据库',
+                en: 'Back up the database every ${currentFkDbBackupIntervalMinutes()} minutes',
+              ),
+            ),
+            onTap: _editDbInterval,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.storage_outlined),
+            title: Text(l10n.tr('备份数量上限', en: 'Backup count limit')),
+            subtitle: Text(
+              l10n.tr(
+                '保留 ${currentFkDbBackupMaxCount()} 个备份，超限先删无效再删最旧',
+                en: 'Keep ${currentFkDbBackupMaxCount()} backups; invalid ones are removed first, then the oldest',
+              ),
+            ),
+            onTap: _editDbMaxCount,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.backup_outlined),
+            title: Text(l10n.tr('立即备份', en: 'Back up now')),
+            subtitle: Text(
+              l10n.tr(
+                '生成并校验当前数据库的备份',
+                en: 'Create and verify a backup of the current database',
+              ),
+            ),
+            trailing: _dbBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : null,
+            enabled: !_dbBusy,
+            onTap: _backupNow,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.restore_outlined),
+            title: Text(l10n.tr('数据库备份列表', en: 'Database backups')),
+            subtitle: Text(
+              l10n.tr(
+                '查看备份并恢复所选备份',
+                en: 'Browse backups and restore a selected backup',
+              ),
+            ),
+            enabled: !_dbBusy,
+            onTap: _openBackupList,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.auto_awesome_outlined),
+            title: Text(l10n.tr('初始化数据库', en: 'Initialize database')),
+            subtitle: Text(
+              l10n.tr(
+                '从当前缓存文件重建数据库（执行前自动备份）',
+                en: 'Rebuild the database from the current cache files (backup first)',
+              ),
+            ),
+            enabled: !_dbBusy,
+            onTap: _initializeDatabase,
           ),
           const SizedBox(height: 24),
         ],

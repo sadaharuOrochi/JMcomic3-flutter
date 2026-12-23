@@ -25,6 +25,9 @@ dependencies:
   filesystem_picker: ^4.1.0
   flutter_markdown_plus: ^1.0.12
   crypto: ^3.0.8
+  path: ^1.9.1
+  sqlite3: ^2.9.4
+  sqlite3_flutter_libs: ^0.5.42
   zoomable_positioned_list:
     path: third_party/zoomable_positioned_list
 

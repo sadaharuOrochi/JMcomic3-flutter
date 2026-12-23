@@ -4,7 +4,8 @@ import '../../basic/entities.dart';
 import '../../basic/log.dart';
 import '../../basic/method_response_decoder.dart';
 import '../data/fk_data_cache.dart';
-import 'fk_image_cache_index.dart';
+import '../db/fk_comic_repository.dart';
+import '../db/fk_db.dart';
 
 /// Total page counts learned for comics.
 ///
@@ -25,16 +26,42 @@ class FkComicImageCounts {
   final Map<int, int> _totals = <int, int>{};
   final Set<int> _hydrating = <int>{};
   final Map<int, DateTime> _lastAttempt = <int, DateTime>{};
+  bool _loaded = false;
+  Future<void>? _loading;
 
   static const _retryAfter = Duration(seconds: 5);
 
+  /// Loads the known totals from the `comic` table once per session.
+  Future<void> init() {
+    if (_loaded) {
+      return Future<void>.value();
+    }
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      await FkDb.instance.init();
+      if (FkDb.instance.isOpen) {
+        _totals.addAll(FkComicRepository.instance.knownImageTotals());
+      }
+    } catch (error) {
+      debugPrient('image count load failed: $error');
+    }
+    _loaded = true;
+    _loading = null;
+    revision.value = revision.value + 1;
+  }
+
   /// Total images for [comicId], or 0 when it has not been learned yet.
   int totalOf(int comicId) {
-    final known = _totals[comicId];
-    if (known != null && known > 0) {
-      return known;
+    final stored = FkComicRepository.instance.imageTotalOf(comicId);
+    if (stored > 0) {
+      _totals[comicId] = stored;
+      return stored;
     }
-    return FkImageCacheIndex.instance.imageTotalOf(comicId);
+    final known = _totals[comicId];
+    return known != null && known > 0 ? known : 0;
   }
 
   void remember(int comicId, int total) {
@@ -42,6 +69,7 @@ class FkComicImageCounts {
       return;
     }
     _totals[comicId] = total;
+    FkComicRepository.instance.rememberImageTotal(comicId, total, source: 2);
     revision.value = revision.value + 1;
   }
 

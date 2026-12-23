@@ -20,10 +20,6 @@ const Duration fkRequestTimeout = Duration(seconds: 15);
 /// Retries for one page before it is skipped and the run moves on.
 const int fkMaxRetries = 3;
 
-/// Segments kept per list. Beyond this the highest-ranked (deepest, least
-/// useful) segment is dropped.
-const int fkMaxSegments = 8;
-
 /// Lists kept in memory and on disk bookkeeping. Cached lists are solidified
 /// user data, so this is generous rather than a short-lived session window.
 const int fkMaxSlots = 128;
@@ -39,9 +35,6 @@ const Duration fkSlotTtl = Duration(hours: 12);
 /// takes at most ~10s plus the request, so 30s without any delivered page means
 /// the run is stuck and the pager shows an error instead of spinning forever.
 const Duration fkCacheWaitTimeout = Duration(seconds: 30);
-
-/// Entries written per flush when persisting a slot.
-const int fkDiskEntryLimit = 3000;
 
 /// Where one cached page came from, shown on the list's page header.
 enum FkPageOrigin {

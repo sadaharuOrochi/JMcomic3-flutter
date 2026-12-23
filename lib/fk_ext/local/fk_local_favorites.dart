@@ -1,28 +1,22 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
-import '../fk_cache_alerts.dart';
-import '../list_cache/fk_list_disk.dart';
+import '../db/fk_db.dart';
+import '../db/fk_local_dao.dart';
 
-/// Guest-mode favorites: one JSON file next to the list cache, no backend.
+/// Guest-mode favorites backed by the local SQLite database.
 ///
-/// The file keeps the folder list and the favorited comics (already normalized
-/// [ComicSimple] payloads), so the favorites page can render offline and every
-/// add/remove/folder action is local and instantaneous.
+/// The in-memory map mirrors the database so the favorites page can render and
+/// toggle synchronously; every change is written to SQLite in the same call.
 class FkLocalFavorites {
-  FkLocalFavorites({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+  FkLocalFavorites();
 
   static final FkLocalFavorites instance = FkLocalFavorites();
 
   /// Favorites page size, matching the backend's own paging density.
   static const int pageSize = 30;
 
-  final FkListDisk _disk;
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   final Map<int, ComicSimple> _items = {};
@@ -54,7 +48,7 @@ class FkLocalFavorites {
 
   int get length => _items.length;
 
-  /// Drops the in-memory copy and re-reads from the cache root.
+  /// Drops the in-memory copy and re-reads from the database.
   Future<void> reload() async {
     _items.clear();
     _folderOf.clear();
@@ -69,26 +63,21 @@ class FkLocalFavorites {
 
   Future<void> _restore() async {
     try {
-      final root = await _root();
-      if (root == null) {
-        // Root not writable (permission missing): stay unloaded so a later
-        // retry can read the files once access is restored.
-        _loading = null;
-        return;
-      }
-      var file = File('$root/favorites.bin');
-      if (!await file.exists()) {
-        final legacy = File('$root/favorites.json');
-        if (await legacy.exists()) {
-          file = legacy;
+      await FkDb.instance.init();
+      _folders.addAll(FkLocalDao.instance.favoriteFolders());
+      for (final folder in _folders) {
+        if (folder.fid >= _nextFid) {
+          _nextFid = folder.fid + 1;
         }
       }
-      if (await file.exists()) {
-        final decoded = jsonDecode(await file.readAsString());
-        if (decoded is Map) {
-          _decodeFolders(decoded['folders']);
-          _decodeItems(decoded['items']);
-        }
+      for (final row in FkLocalDao.instance.favoriteItems()) {
+        _items[row.comic.id] = row.comic;
+        _folderOf[row.comic.id] = row.folderId;
+        _addedAt[row.comic.id] = row.addedAt;
+      }
+      final stored = FkLocalDao.instance.nextFavoriteFid();
+      if (stored > _nextFid) {
+        _nextFid = stored;
       }
     } catch (e) {
       debugPrient('FkLocalFavorites restore failed: $e');
@@ -98,72 +87,20 @@ class FkLocalFavorites {
     _bump();
   }
 
-  void _decodeFolders(Object? raw) {
-    if (raw is! List) {
-      return;
-    }
-    for (final item in raw) {
-      if (item is! Map) {
-        continue;
-      }
-      try {
-        final folder = FavoriteFolderItem.fromJson(
-          item.map((key, value) => MapEntry('$key', value)),
-        );
-        if (folder.fid <= 0) {
-          continue;
-        }
-        _folders.add(folder);
-        if (folder.fid >= _nextFid) {
-          _nextFid = folder.fid + 1;
-        }
-      } catch (e) {
-        debugPrient('FkLocalFavorites folder decode failed: $e');
-      }
-    }
-  }
-
-  void _decodeItems(Object? raw) {
-    if (raw is! List) {
-      return;
-    }
-    for (final item in raw) {
-      if (item is! Map) {
-        continue;
-      }
-      final comic = item['comic'];
-      if (comic is! Map) {
-        continue;
-      }
-      try {
-        final simple = ComicSimple.fromJson(
-          comic.map((key, value) => MapEntry('$key', value)),
-        );
-        if (simple.id <= 0) {
-          continue;
-        }
-        _items[simple.id] = simple;
-        _folderOf[simple.id] = _intOf(item['fid']);
-        _addedAt[simple.id] = _intOf(item['added']);
-      } catch (e) {
-        debugPrient('FkLocalFavorites item decode failed: $e');
-      }
-    }
-  }
-
   /// Toggles [comic]; returns true when it is now favorited.
   bool toggle(ComicSimple comic, {int folder = 0}) {
     if (_items.remove(comic.id) != null) {
       _folderOf.remove(comic.id);
       _addedAt.remove(comic.id);
-      _saveSoon();
+      FkLocalDao.instance.removeFavorite(comic.id);
       _bump();
       return false;
     }
+    final added = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _items[comic.id] = comic;
     _folderOf[comic.id] = folder;
-    _addedAt[comic.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    _saveSoon();
+    _addedAt[comic.id] = added;
+    FkLocalDao.instance.addFavorite(comic, folder, addedAt: added);
     _bump();
     return true;
   }
@@ -176,7 +113,7 @@ class FkLocalFavorites {
       return;
     }
     _items[comic.id] = comic;
-    _saveSoon();
+    FkLocalDao.instance.updateFavoriteComic(comic);
     _bump();
   }
 
@@ -186,7 +123,7 @@ class FkLocalFavorites {
     }
     _folderOf.remove(aid);
     _addedAt.remove(aid);
-    _saveSoon();
+    FkLocalDao.instance.removeFavorite(aid);
     _bump();
     return true;
   }
@@ -196,26 +133,33 @@ class FkLocalFavorites {
       return;
     }
     _folderOf[aid] = folderId;
-    _saveSoon();
+    FkLocalDao.instance.moveFavorite(aid, folderId);
     _bump();
   }
 
   int createFolder(String name) {
-    final folder = FavoriteFolderItem(fid: _nextFid++, uid: 0, name: name);
-    _folders.add(folder);
-    _saveSoon();
+    final fid = FkLocalDao.instance.createFavoriteFolder(name);
+    if (fid <= 0) {
+      return 0;
+    }
+    _nextFid = fid + 1;
+    _folders.add(FavoriteFolderItem(fid: fid, uid: 0, name: name));
     _bump();
-    return folder.fid;
+    return fid;
   }
 
   void deleteFolder(int folderId) {
+    final removed = _folders.where((folder) => folder.fid == folderId).toList();
+    if (removed.isEmpty) {
+      return;
+    }
     _folders.removeWhere((folder) => folder.fid == folderId);
     for (final aid in _folderOf.keys.toList()) {
       if (_folderOf[aid] == folderId) {
         _folderOf[aid] = 0;
       }
     }
-    _saveSoon();
+    FkLocalDao.instance.deleteFavoriteFolder(folderId);
     _bump();
   }
 
@@ -229,7 +173,7 @@ class FkLocalFavorites {
       uid: _folders[index].uid,
       name: name,
     );
-    _saveSoon();
+    FkLocalDao.instance.renameFavoriteFolder(folderId, name);
     _bump();
   }
 
@@ -263,65 +207,7 @@ class FkLocalFavorites {
     return b - a;
   }
 
-  Future<String?> _root() async {
-    await _disk.ensureReady();
-    return _disk.rootPath;
-  }
-
-  void _saveSoon() {
-    // Favorites are user-owned data: persist immediately so a quick restart
-    // cannot lose the latest change.
-    unawaited(_persist());
-  }
-
-  Future<void> _persist() async {
-    try {
-      final root = await _root();
-      if (root == null) {
-        reportFkCacheStoreFailure(
-          '收藏保存失败：缓存目录不可写',
-          location:
-              'lib/fk_ext/local/fk_local_favorites.dart:FkLocalFavorites._persist',
-        );
-        return;
-      }
-      final file = File('$root/favorites.bin');
-      final data = {
-        'folders': [for (final folder in _folders) folder.toJson()],
-        'items': [
-          for (final aid in _items.keys)
-            {
-              'aid': aid,
-              'fid': _folderOf[aid] ?? 0,
-              'added': _addedAt[aid] ?? 0,
-              'comic': _items[aid]!.toJson(),
-            },
-        ],
-      };
-      await file.writeAsString(jsonEncode(data), flush: true);
-    } catch (e, stack) {
-      debugPrient('FkLocalFavorites save failed: $e\n$stack');
-      reportFkCacheStoreFailure(
-        '收藏保存失败：缓存目录不可写',
-        location:
-            'lib/fk_ext/local/fk_local_favorites.dart:FkLocalFavorites._persist',
-        error: e,
-        stack: stack,
-      );
-    }
-  }
-
   void _bump() {
     revision.value = revision.value + 1;
-  }
-
-  static int _intOf(Object? value) {
-    if (value is int) {
-      return value;
-    }
-    if (value is num) {
-      return value.toInt();
-    }
-    return int.tryParse('${value ?? ''}') ?? 0;
   }
 }

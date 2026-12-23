@@ -1,14 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/entities.dart';
 import 'package:jmcomic3/basic/log.dart';
 
-import '../fk_cache_alerts.dart';
+import '../db/fk_db.dart';
+import '../db/fk_local_dao.dart';
 import '../images/fk_comic_image_counts.dart';
-import '../list_cache/fk_list_disk.dart';
 import 'fk_block_list.dart';
 
 class FkViewLogEntry {
@@ -27,20 +25,18 @@ class FkViewLogEntry {
   final int time;
 }
 
-/// Local browsing history ("view log").
+/// Local browsing history ("view log") backed by the SQLite database.
 ///
 /// Opening a detail page records the comic immediately; the reader updates the
 /// chapter/page. The backend copy is best-effort only and never required to
 /// render the history screen.
 class FkViewLog {
-  FkViewLog({FkListDisk? disk}) : _disk = disk ?? FkListDisk();
+  FkViewLog();
 
   static final FkViewLog instance = FkViewLog();
 
-  static const _fileName = 'view_log.bin';
   static const _limit = 500;
 
-  final FkListDisk _disk;
   final List<FkViewLogEntry> _items = [];
 
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -122,7 +118,7 @@ class FkViewLog {
     if (_items.length == before) {
       return;
     }
-    _saveSoon();
+    FkLocalDao.instance.removeViewLogs([comicId]);
     _bump();
   }
 
@@ -134,7 +130,7 @@ class FkViewLog {
     if (_items.length == before) {
       return;
     }
-    _saveSoon();
+    FkLocalDao.instance.removeViewLogs(ids);
     _bump();
   }
 
@@ -144,7 +140,7 @@ class FkViewLog {
       return;
     }
     _items.clear();
-    _saveSoon();
+    FkLocalDao.instance.clearViewLogs();
     _bump();
   }
 
@@ -158,7 +154,12 @@ class FkViewLog {
       _items.sort((a, b) => b.time.compareTo(a.time));
       _items.removeRange(_limit, _items.length);
     }
-    _saveSoon();
+    FkLocalDao.instance.upsertViewLog(
+      comic: entry.comic,
+      chapterId: entry.chapterId,
+      page: entry.page,
+      time: entry.time,
+    );
     _bump();
   }
 
@@ -191,7 +192,7 @@ class FkViewLog {
     imageCount: FkComicImageCounts.instance.totalOf(comic.id),
   );
 
-  /// Drops the in-memory copy and re-reads from the cache root.
+  /// Drops the in-memory copy and re-reads from the database.
   Future<void> reload() async {
     _items.clear();
     _loaded = false;
@@ -202,45 +203,20 @@ class FkViewLog {
 
   Future<void> _restore() async {
     try {
-      final root = await _root();
-      if (root == null) {
-        _loading = null;
-        return;
-      }
-      var file = File('$root/$_fileName');
-      if (!await file.exists()) {
-        final legacy = File('$root/view_log.json');
-        if (await legacy.exists()) {
-          file = legacy;
-        }
-      }
-      if (await file.exists()) {
-        final decoded = jsonDecode(await file.readAsString());
-        if (decoded is List) {
-          for (final item in decoded) {
-            if (item is! Map) {
-              continue;
-            }
-            final comic = item['comic'];
-            if (comic is! Map) {
-              continue;
-            }
-            try {
-              final entry = FkViewLogEntry(
-                comic: ComicSimple.fromJson(
-                  comic.map((key, value) => MapEntry('$key', value)),
-                ),
-                chapterId: _int(item['chapter']),
-                page: _int(item['page']),
-                time: _int(item['time']),
-              );
-              if (entry.comic.id > 0) {
-                _items.add(entry);
-              }
-            } catch (e) {
-              debugPrient('FkViewLog entry decode failed: $e');
-            }
-          }
+      if (!FkDb.instance.isOpen) {
+        // Startup already waits for the database; a late call (root restored)
+        // opens it in the background and the monitor reloads afterwards.
+        unawaited(FkDb.instance.init());
+      } else {
+        for (final row in FkLocalDao.instance.viewLogRows()) {
+          _items.add(
+            FkViewLogEntry(
+              comic: row.comic,
+              chapterId: row.chapterId,
+              page: row.page,
+              time: row.time,
+            ),
+          );
         }
       }
     } catch (e) {
@@ -251,59 +227,7 @@ class FkViewLog {
     _bump();
   }
 
-  Future<String?> _root() async {
-    await _disk.ensureReady();
-    return _disk.rootPath;
-  }
-
-  void _saveSoon() {
-    // History is user-owned data: persist immediately.
-    unawaited(_persist());
-  }
-
-  Future<void> _persist() async {
-    try {
-      final root = await _root();
-      if (root == null) {
-        reportFkCacheStoreFailure(
-          '浏览记录保存失败：缓存目录不可写',
-          location: 'lib/fk_ext/local/fk_view_log.dart:FkViewLog._persist',
-        );
-        return;
-      }
-      final data = [
-        for (final entry in _items)
-          {
-            'comic': entry.comic.toJson(),
-            'chapter': entry.chapterId,
-            'page': entry.page,
-            'time': entry.time,
-          },
-      ];
-      await File('$root/$_fileName')
-          .writeAsString(jsonEncode(data), flush: true);
-    } catch (e, stack) {
-      debugPrient('FkViewLog save failed: $e\n$stack');
-      reportFkCacheStoreFailure(
-        '浏览记录保存失败：缓存目录不可写',
-        location: 'lib/fk_ext/local/fk_view_log.dart:FkViewLog._persist',
-        error: e,
-        stack: stack,
-      );
-    }
-  }
-
   void _bump() {
     revision.value = revision.value + 1;
-  }
-
-  static int _int(Object? value) {
-    if (value is int) {
-      return value;
-    }
-    if (value is num) {
-      return value.toInt();
-    }
-    return int.tryParse('${value ?? ''}') ?? 0;
   }
 }

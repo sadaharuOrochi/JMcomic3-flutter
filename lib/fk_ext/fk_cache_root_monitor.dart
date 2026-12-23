@@ -5,6 +5,8 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 
 import 'data/fk_data_cache.dart';
+import 'db/fk_db.dart';
+import 'db/fk_db_backup.dart';
 import 'fk_cache_alerts.dart';
 import 'images/fk_image_cache.dart';
 import 'images/fk_image_cache_index.dart';
@@ -118,13 +120,14 @@ class FkCacheRootMonitor {
     invalidateFkCacheRoot();
     // A user-initiated change must always surface its real result.
     _lastNotice = DateTime.fromMillisecondsSinceEpoch(0);
-    FkListDisk.resetAll();
+    FkDbBackup.instance.stop();    FkListDisk.resetAll();
     FkImageCache.instance.resetRoot();
     FkDataCache.instance.resetRoot();
     FkDataCache.instance.resetSession();
     FkListCache.instance.refreshAfterRootChange();
     await _recoverStores(message: null);
     await check();
+    unawaited(FkDbBackup.instance.onAppStarted());
     _bump();
   }
 
@@ -195,6 +198,7 @@ class FkCacheRootMonitor {
       FkListDisk.resetAll();
       FkImageCache.instance.resetRoot();
       FkDataCache.instance.resetRoot();
+      await FkDb.instance.resetRoot();
       await Future.wait<void>([
         FkLocalFavorites.instance.reload(),
         FkBlockList.instance.reload(),

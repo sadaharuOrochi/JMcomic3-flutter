@@ -26,6 +26,9 @@ if (-not (Test-Path -LiteralPath $flutter -PathType Leaf)) {
 
 $env:PUB_CACHE = Join-Path $root '_cache\pub-cache'
 
+& $flutter pub get --enforce-lockfile
+if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed: $LASTEXITCODE" }
+
 # 没有开启 Windows 开发者模式时 flutter 无法创建插件软链接，这里用目录联接（junction）代替。
 $links = Join-Path $root 'windows\flutter\ephemeral\.plugin_symlinks'
 New-Item -ItemType Directory -Force -Path $links | Out-Null
@@ -66,8 +69,6 @@ void free_str_ffi(char* ptr) { free(ptr); }
     if (-not (Test-Path -LiteralPath $rustLib -PathType Leaf)) { throw '占位 windows/rust.lib 生成失败' }
 }
 
-& $flutter pub get --enforce-lockfile
-if ($LASTEXITCODE -ne 0) { throw "flutter pub get failed: $LASTEXITCODE" }
 & $flutter build windows --release --no-pub
 if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed: $LASTEXITCODE" }
 
@@ -90,6 +91,11 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Copy-Item -Path (Join-Path $releaseDir '*') -Destination $outDir -Recurse -Force
 Remove-Item -LiteralPath (Join-Path $outDir 'data') -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item -LiteralPath $builtData -Destination (Join-Path $outDir 'data') -Recurse -Force
+
+# 新插件（sqlite3_flutter_libs）的原生 DLL 在构建输出根目录，需要跟到发行外壳旁边。
+$builtRelease = Split-Path -Parent $builtData
+Get-ChildItem -LiteralPath $builtRelease -Filter 'sqlite3*.dll' -File -ErrorAction SilentlyContinue |
+    ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $outDir -Force }
 
 $exe = Join-Path $outDir 'jmcomic3.exe'
 Write-Host "本地桌面版已更新：$exe" -ForegroundColor Green

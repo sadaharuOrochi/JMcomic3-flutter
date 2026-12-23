@@ -194,9 +194,21 @@ class _BrowserScreenState extends State<BrowserScreen>
     defaultToast(
       context,
       notice.syncing
-          ? context.l10n.tr('列表有更新，正在补齐缓存…', en: 'List updated; filling cache…')
-          : context.l10n.tr('列表更新已补齐到原缓存', en: 'List update synced with cache'),
+          ? context.l10n.tr('列表有新数据…', en: 'List has new data…')
+          : context.l10n.tr(
+              '列表有新数据，点“刷新列表”查看最新第一页',
+              en: 'New data available; tap "Refresh list" to show the latest first page',
+            ),
     );
+  }
+
+  /// Manual refresh: ask for a fresh first page, then reload the pager. Data
+  /// already cached is membership rows, so nothing is cleared.
+  Future<void> _refreshList() async {
+    await FkListCache.instance.checkUpdatesNow(_identity);
+    if (mounted) {
+      _pagerController.requestReload();
+    }
   }
 
   void _onMyTagsChanged() {
@@ -239,7 +251,7 @@ class _BrowserScreenState extends State<BrowserScreen>
             onPressed: () => showFkTaskManagerDialog(
               context,
               identity: _identity,
-              onRefreshList: _pagerController.requestReload,
+              onRefreshList: () => unawaited(_refreshList()),
             ),
           ),
           IconButton(

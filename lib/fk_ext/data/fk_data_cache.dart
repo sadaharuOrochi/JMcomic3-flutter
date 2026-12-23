@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 
+import '../db/fk_comic_repository.dart';
+import '../db/fk_db.dart';
 import '../fk_cache_alerts.dart';
 
 /// One cached data request, shown in the debug dialog.
@@ -66,6 +68,7 @@ class FkDataCache {
   DateTime _lastDirAttempt = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> init() async {
+    await FkDb.instance.init();
     await _dir();
   }
 
@@ -272,6 +275,7 @@ class FkDataCache {
         debugPrient('FkDataCache clear failed: $e');
       }
     }
+    FkComicRepository.instance.clearApiCache();
     _bump();
   }
 
@@ -301,7 +305,9 @@ class FkDataCache {
       for (final stat in stats)
         if (stat.key.startsWith(prefix)) stat.key,
     };
+    FkComicRepository.instance.removeApiWithPrefix(prefix);
     if (keys.isEmpty) {
+      _bump();
       return;
     }
     final dir = await _dir();
@@ -405,6 +411,27 @@ class FkDataCache {
       stat.loaded = true;
       return memory;
     }
+    final repository = FkComicRepository.instance;
+    final rawDb = repository.readApiPayload(key);
+    if (rawDb != null) {
+      final updatedAt = repository.apiUpdatedAt(key) ?? 0;
+      final createdAt = repository.apiCreatedAt(key) ?? updatedAt;
+      final count = repository.apiEntryCount(key) ?? _countEntries(rawDb);
+      final entry = _FkDataEntry(rawDb, updatedAt, createdAt, count);
+      _memory[key] = entry;
+      stat
+        ..loaded = true
+        ..lastOk = true
+        ..bytes = rawDb.length
+        ..entryCount = count
+        ..createdAt = createdAt > 0
+            ? DateTime.fromMillisecondsSinceEpoch(createdAt)
+            : null
+        ..updatedAt = updatedAt > 0
+            ? DateTime.fromMillisecondsSinceEpoch(updatedAt)
+            : null;
+      return entry;
+    }
     final dir = await _dir();
     if (dir == null) {
       return null;
@@ -451,6 +478,13 @@ class FkDataCache {
         ..updatedAt = at is int
             ? DateTime.fromMillisecondsSinceEpoch(at)
             : null;
+      // Backfill the database the first time a legacy payload is touched.
+      FkComicRepository.instance.storeApiPayload(
+        key,
+        raw,
+        updatedAt: updatedAt,
+        createdAt: createdAt,
+      );
       return entry;
     } catch (e) {
       debugPrient('FkDataCache read failed [$key]: $e');
@@ -459,24 +493,24 @@ class FkDataCache {
   }
 
   Future<void> _write(String key, String raw, int at, int created) async {
-    final dir = await _dir();
-    if (dir == null) {
+    if (!FkDb.instance.isOpen) {
       reportFkCacheRootFailure(
-        '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
+        '接口缓存保存失败：数据库未打开（${effectiveFkCacheRoot()}）',
       );
       return;
     }
     try {
-      final file = _file(dir, key);
-      await file.writeAsString(
-        jsonEncode({'u': at, 'c': created, 'd': raw}),
-        flush: true,
+      FkComicRepository.instance.storeApiPayload(
+        key,
+        raw,
+        updatedAt: at,
+        createdAt: created,
       );
     } catch (e, stack) {
       debugPrient('FkDataCache write failed [$key]: $e\n$stack');
       FkCacheAlerts.instance.report(
-        '接口缓存保存失败：缓存目录不可写（${effectiveFkCacheRoot()}）',
-        path: dir,
+        '接口缓存保存失败：数据库写入异常',
+        path: FkDb.instance.dbPath,
         error: '$e',
         location: 'lib/fk_ext/data/fk_data_cache.dart:FkDataCache._write',
         stack: stack.toString(),

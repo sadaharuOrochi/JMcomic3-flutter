@@ -408,10 +408,15 @@ class _StatusTab extends StatelessWidget {
         _kv(context, '页容量', '${slot.pageSize}'),
         _kv(context, '总条数', '${slot.total}'),
         _kv(context, '缓存条数', '${slot.entryCount}'),
+        _kv(
+          context,
+          '服务端进度',
+          '第 ${slot.nextServerPage} 页${slot.complete ? ' · 已到末尾' : ''}',
+        ),
         _kv(context, '命中 / 未命中', '${slot.hits} / ${slot.misses}'),
         _kv(context, '可服务页', pages.isEmpty ? '（无）' : pages.join('、')),
         const SizedBox(height: 12),
-        _section(context, '段'),
+        _section(context, '本地范围'),
         if (segments.isEmpty)
           Text('（无）', style: Theme.of(context).textTheme.bodySmall)
         else

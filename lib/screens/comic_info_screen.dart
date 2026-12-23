@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
+import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
 import 'package:jmcomic3/basic/navigator.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
 import 'package:jmcomic3/configs/ignore_view_log.dart';
 import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
 import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
@@ -124,6 +126,11 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         name: album.name,
         chapters: [album.id, for (final series in album.series) series.id],
       );
+      // The idle task trusts the database's "complete" marker to skip already
+      // finished favorites. Verify that marker when this detail is opened: if
+      // the measured cache no longer matches the recorded total, put the comic
+      // back into the idle queue instead of leaving it skipped forever.
+      unawaited(_verifyPreloadedCount(album.id));
       FkTaskManager.instance.updateDetailComicName(album.name);
       // Opening the detail page is itself a history entry; refresh the
       // continue-reading target from the local record.
@@ -145,6 +152,18 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                 .onError((error, stack) => null);
     }
     return album;
+  }
+
+  Future<void> _verifyPreloadedCount(int comicId) async {
+    try {
+      final cached = await FkImageCacheIndex.instance.recountComic(comicId);
+      final total = FkImageCacheIndex.instance.imageTotalOf(comicId);
+      if (total <= 0 || cached < total) {
+        FkIdleBackfill.instance.recheckComic(comicId);
+      }
+    } catch (error) {
+      debugPrient('detail preload verify $comicId failed: $error');
+    }
   }
 
   Future<ChapterResponse> _loadDetailChapter(

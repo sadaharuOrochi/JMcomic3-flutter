@@ -5,6 +5,10 @@
 library;
 
 export 'data/fk_data_cache.dart';
+export 'db/fk_db.dart';
+export 'db/fk_db_backup.dart';
+export 'db/fk_db_restore.dart';
+export 'db/fk_db_settings.dart';
 export 'fk_flags.dart';
 export 'list_cache/fk_list_cache.dart';
 export 'list_cache/fk_list_debug.dart';

@@ -61,7 +61,7 @@ class FkIdleFavoriteStats {
   final bool done;
 
   int get remaining {
-    final left = required - loaded - failed;
+    final left = required - loaded;
     return left < 0 ? 0 : left;
   }
 }
@@ -163,9 +163,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
   String _waitReason = '';
   DateTime? _startedAt;
   DateTime? _doneAt;
-  int _favoritesDone = 0;
-  int _imagesLoaded = 0;
-  int _imagesFailed = 0;
   int? _priorityId;
   int _runToken = 0;
 
@@ -175,30 +172,54 @@ class FkIdleBackfill with WidgetsBindingObserver {
 
   FkIdleMode get mode => _mode;
 
-  FkIdleBackfillStats get stats => FkIdleBackfillStats(
-    running: _running,
-    pausedByUser: _mode == FkIdleMode.paused,
-    waiting: _waiting,
-    done: _done,
-    background: _background,
-    waitReason: _waitReason,
-    favoritesDone: _favoritesDone,
-    favoritesTotal: _rows.length,
-    imagesLoaded: _imagesLoaded,
-    imagesFailed: _imagesFailed,
-    elapsed: _startedAt == null
-        ? Duration.zero
-        : DateTime.now().difference(_startedAt!),
-    note: _done && _doneAt != null ? _summary : '',
-    favorites: [for (final row in _rows) row.snapshot()],
-    startedAt: _startedAt,
-    priorityComicId: _priorityId,
-    mode: _mode,
-    computing: _computing,
-  );
+  FkIdleBackfillStats get stats {
+    // Until the scan finishes we cannot tell which favorites were already
+    // complete; keep rows off the screen instead of flashing every favorite as
+    // "pending scan".
+    final visibleRows = _computing
+        ? const <_IdleFavorite>[]
+        : [
+            for (final row in _rows)
+              if (row.shouldShow) row,
+          ];
+    return FkIdleBackfillStats(
+      running: _running,
+      pausedByUser: _mode == FkIdleMode.paused,
+      waiting: _waiting,
+      done: _done,
+      background: _background,
+      waitReason: _waitReason,
+      favoritesDone: visibleRows.where((row) => row.done).length,
+      favoritesTotal: visibleRows.length,
+      imagesLoaded: visibleRows.fold(
+        0,
+        (sum, row) => sum + row.loaded,
+      ),
+      imagesFailed: visibleRows.fold(
+        0,
+        (sum, row) => sum + row.failed,
+      ),
+      elapsed: _startedAt == null
+          ? Duration.zero
+          : DateTime.now().difference(_startedAt!),
+      note: _done && _doneAt != null ? _summary : '',
+      favorites: [for (final row in visibleRows) row.snapshot()],
+      startedAt: _startedAt,
+      priorityComicId: _priorityId,
+      mode: _mode,
+      computing: _computing,
+    );
+  }
 
-  String get _summary =>
-      '收藏 ${_rows.length} 本 · 本次图片 $_imagesLoaded 张 · 失败 $_imagesFailed 张';
+  String get _summary {
+    final visible = [
+      for (final row in _rows)
+        if (row.shouldShow) row,
+    ];
+    final loaded = visible.fold(0, (sum, row) => sum + row.loaded);
+    final failed = visible.fold(0, (sum, row) => sum + row.failed);
+    return '收藏 ${visible.length} 本 · 本次图片 $loaded 张 · 失败 $failed 张';
+  }
 
   void start() {
     if (_attached) {
@@ -356,17 +377,54 @@ class FkIdleBackfill with WidgetsBindingObserver {
       }
       final cached = FkImageCacheIndex.instance.preloadedOf(row.comicId);
       row.total = total;
-      final required = total - cached;
-      row.required = required < 0 ? 0 : required;
-      if (row.required == 0) {
-        row.done = true;
+      // Do not touch `required` here: it was frozen when the favorite first
+      // entered the task list. Refresh only re-counts how much of that fixed
+      // requirement has been satisfied (including downloads made by the detail
+      // page or any other path).
+      if (row.initialCached != null) {
+        row.loaded = (cached - row.initialCached!)
+            .clamp(0, row.required)
+            .toInt();
+        row.done = cached >= total;
+        if (row.done) {
+          row.failed = 0;
+        }
       }
       changed = true;
     }
     if (changed) {
-      _favoritesDone = _rows.where((item) => item.done).length;
       _bump();
     }
+    _maybeRun();
+  }
+
+  /// Puts one favorite back into the idle queue after a detail-page check
+  /// found that its recorded "complete" marker is stale.
+  void recheckComic(int comicId) {
+    _IdleFavorite? row;
+    for (final item in _rows) {
+      if (item.comicId == comicId) {
+        row = item;
+        break;
+      }
+    }
+    if (row == null) {
+      return;
+    }
+    if (_running || _computing) {
+      // Cancel the current pass so its finally block cannot overwrite
+      // `_computed = false` with a completed scan that still trusts the old
+      // "done" rows.
+      _runToken++;
+      _running = false;
+      _computing = false;
+      _waiting = false;
+    }
+    row.resetTaskStats(clearBaseline: true);
+    _done = false;
+    _doneAt = null;
+    _computed = false;
+    _bump();
     _maybeRun();
   }
 
@@ -412,8 +470,21 @@ class FkIdleBackfill with WidgetsBindingObserver {
     };
     final next = <_IdleFavorite>[];
     for (final comic in comics) {
-      final row =
-          existing.remove(comic.id) ?? _IdleFavorite(comic.id, comic.name);
+      final existingRow = existing.remove(comic.id);
+      final row = existingRow ?? _IdleFavorite(comic.id, comic.name);
+      if (existingRow == null && FkImageCacheIndex.instance.loaded) {
+        // Freeze the "already cached" baseline when the favorite first enters
+        // the idle task list, so images fetched later by the detail page count
+        // towards this task's loaded total.
+        final cached = FkImageCacheIndex.instance.preloadedOf(comic.id);
+        final total = FkImageCacheIndex.instance.imageTotalOf(comic.id);
+        row.initialCached = cached;
+        row.total = total;
+        if (total > 0) {
+          row.required = (total - cached).clamp(0, total).toInt();
+          row.requiredFixed = true;
+        }
+      }
       row
         ..name = comic.name
         ..simple = comic;
@@ -430,7 +501,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _computed = false;
     _done = false;
     _doneAt = null;
-    _favoritesDone = 0;
     for (final row in _rows) {
       row.resetTaskStats();
     }
@@ -540,7 +610,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
         if (!_alive(token)) {
           return;
         }
-        _favoritesDone = _rows.where((item) => item.done).length;
         _bump();
       }
       _computed = true;
@@ -559,9 +628,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _done = false;
     _doneAt = null;
     _startedAt = null;
-    _imagesLoaded = 0;
-    _imagesFailed = 0;
-    _favoritesDone = 0;
     _forceRun = false;
     _priorityId = null;
     for (final row in _rows) {
@@ -576,9 +642,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _done = false;
     _doneAt = null;
     _startedAt = null;
-    _imagesLoaded = 0;
-    _imagesFailed = 0;
-    _favoritesDone = 0;
     _forceRun = false;
     _priorityId = null;
     for (final row in _rows) {
@@ -624,7 +687,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
         if (pending.isEmpty) {
           _done = true;
           _doneAt = DateTime.now();
-          _favoritesDone = _rows.length;
           _forceRun = false;
           _priorityId = null;
           _bump();
@@ -653,7 +715,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
             _priorityId = null;
             _forceRun = false;
           }
-          _favoritesDone = _rows.where((item) => item.done).length;
           _bump();
           if (!_alive(token)) {
             return;
@@ -681,28 +742,42 @@ class FkIdleBackfill with WidgetsBindingObserver {
   }
 
   /// Resolves the total and the missing image list for [row] using the detail
-  /// interface cache (album + chapter payloads), without downloading anything.
+  /// interface cache (album + chapter payloads) and mirrored download files,
+  /// without downloading anything.
   Future<void> _scanRow(_IdleFavorite row, int token) async {
     if (FkBlockList.instance.contains(row.comicId)) {
       row.total = 0;
       row.required = 0;
+      row.requiredFixed = true;
+      row.loaded = 0;
+      row.failed = 0;
       row.missing.clear();
       row.done = true;
       row.scanned = true;
       return;
     }
-    // Fast path: when the recorded preloaded count already covers the known
-    // total, the favorite is fully cached and needs no album/chapter scan.
-    var knownTotal = FkComicImageCounts.instance.totalOf(row.comicId);
-    if (knownTotal <= 0) {
-      // Cheap first: learn the total from the detail payload cache if possible.
-      await FkComicImageCounts.instance.hydrateFromDetailCache(row.comicId);
-      knownTotal = FkComicImageCounts.instance.totalOf(row.comicId);
-    }
-    if (knownTotal > 0 &&
-        FkImageCacheIndex.instance.preloadedOf(row.comicId) >= knownTotal) {
-      row.total = knownTotal;
-      row.required = 0;
+    // Details already marked complete in the database are skipped entirely.
+    // Entering the detail page re-measures the actual cache (recountComic) and
+    // calls recheckComic when the recorded count no longer matches, so a stale
+    // marker is corrected there instead of paying a full scan for every
+    // favorite on each idle computation.
+    final markedTotal = FkImageCacheIndex.instance.imageTotalOf(row.comicId);
+    final markedCached = FkImageCacheIndex.instance.preloadedOf(row.comicId);
+    if (markedTotal > 0 && markedCached >= markedTotal) {
+      row.total = markedTotal;
+      if (row.initialCached == null) {
+        row.initialCached = markedCached;
+        row.required = 0;
+        row.requiredFixed = true;
+      } else if (!row.requiredFixed) {
+        row.required = (markedTotal - row.initialCached!)
+            .clamp(0, markedTotal)
+            .toInt();
+        row.requiredFixed = true;
+      }
+      row.loaded = (markedCached - row.initialCached!)
+          .clamp(0, row.required)
+          .toInt();
       row.missing.clear();
       row.done = true;
       row.scanned = true;
@@ -712,31 +787,96 @@ class FkIdleBackfill with WidgetsBindingObserver {
     if (!_alive(token)) {
       return;
     }
-    final chapterIds = album.series.isEmpty
-        ? [album.initialReadableChapterId]
-        : [for (final series in album.series) series.id];
+    final chapterIds = <int>{
+      album.id,
+      if (album.series.isEmpty) album.initialReadableChapterId,
+      for (final series in album.series) series.id,
+    }.where((id) => id > 0).toList(growable: false);
+    var downloaded = false;
+    try {
+      final download = await methods.downloadAlbumById(row.comicId);
+      downloaded = download?.isDownloaded ?? false;
+    } catch (_) {
+      downloaded = false;
+    }
+    if (!_alive(token)) {
+      return;
+    }
     var total = 0;
-    final missing = <({int chapterId, String name})>[];
+    var cachedBefore = 0;
+    var chaptersComplete = true;
+    final missing = <_IdleMissing>[];
     for (final chapterId in chapterIds) {
       if (!await _awaitCanRun(token)) {
         return;
       }
-      if (chapterId <= 0) {
-        continue;
+      List<String> names;
+      var chapterLoaded = false;
+      var chapterComplete = false;
+      try {
+        final chapter = await methods.chapter(chapterId);
+        names = List<String>.from(chapter.images);
+        chapterLoaded = true;
+        chapterComplete = true;
+      } catch (error) {
+        debugPrient(
+          'idle favorite ${row.comicId} chapter $chapterId load failed: '
+          '$error',
+        );
+        names = <String>[];
       }
-      final chapter = await methods.chapter(chapterId);
       if (!_alive(token)) {
         return;
       }
-      total += chapter.images.length;
+      // Downloaded albums expose their own image names and local paths. Prefer
+      // the chapter's full image list, but fill in local copies so idle can
+      // mirror files when the online page endpoint is unavailable. When the
+      // online chapter payload cannot be loaded, fall back to the download
+      // list as the authoritative set.
+      final localPaths = <String, String>{};
+      if (downloaded) {
+        try {
+          final downloads = await methods.dlImageByChapterId(chapterId);
+          if (!chapterLoaded && downloads.isNotEmpty) {
+            names = [for (final image in downloads) image.name];
+            chapterComplete = true;
+          }
+          for (final image in downloads) {
+            final path = image.localPath?.trim();
+            if (path != null && path.isNotEmpty) {
+              localPaths[image.name] = path;
+            }
+          }
+        } catch (_) {
+          // The album reports downloaded but the backend has no per-image
+          // listing for this chapter; fall back to online.
+        }
+      }
+      if (!_alive(token)) {
+        return;
+      }
+      if (!chapterComplete) {
+        chaptersComplete = false;
+      }
+      if (names.isEmpty) {
+        continue;
+      }
+      total += names.length;
       var cachedInChapter = 0;
-      for (final name in chapter.images) {
+      for (final name in names) {
         final key = FkImageCache.pageKey(chapterId, name);
         if (await FkImageCache.instance.lookup(key) != null) {
           cachedInChapter++;
+          cachedBefore++;
           continue;
         }
-        missing.add((chapterId: chapterId, name: name));
+        missing.add(
+          _IdleMissing(
+            chapterId: chapterId,
+            name: name,
+            localPath: localPaths[name],
+          ),
+        );
       }
       FkImageCacheIndex.instance.rememberChapterPreloaded(
         comicId: row.comicId,
@@ -748,7 +888,28 @@ class FkIdleBackfill with WidgetsBindingObserver {
       return;
     }
     row.total = total;
-    row.required = missing.length;
+    // The amount that needs loading is frozen the first time a complete scan
+    // is available. Earlier incomplete scans only provide a provisional value.
+    // `loaded` always measures against the baseline captured when the favorite
+    // entered the task list, so detail-page downloads count too.
+    if (row.initialCached == null) {
+      row.initialCached = cachedBefore;
+    }
+    if (chaptersComplete && total > 0) {
+      if (!row.requiredFixed) {
+        row.required = (total - row.initialCached!)
+            .clamp(0, total)
+            .toInt();
+        row.requiredFixed = true;
+      }
+    } else if (!row.requiredFixed) {
+      row.required = (total - row.initialCached!)
+          .clamp(0, total)
+          .toInt();
+    }
+    row.loaded = (cachedBefore - row.initialCached!)
+        .clamp(0, row.required)
+        .toInt();
     row.missing
       ..clear()
       ..addAll(missing);
@@ -765,7 +926,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
         debugPrient('idle favorite ${row.comicId} scan failed: $error');
         if (_alive(token)) {
           row.failed++;
-          _imagesFailed++;
           _bump();
         }
         return;
@@ -780,7 +940,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
     row.scanning = true;
     _bump();
     try {
-      final pages = List<({int chapterId, String name})>.of(row.missing);
+      final pages = List<_IdleMissing>.of(row.missing);
       for (final page in pages) {
         if (!_alive(token)) {
           return;
@@ -793,8 +953,17 @@ class FkIdleBackfill with WidgetsBindingObserver {
           row.missing.remove(page);
           continue;
         }
+        // Resident mode runs even while a detail/reader download is active.
+        // Yield while foreground images are being fetched so the shared image
+        // queue/backend limits do not make the idle task fail continuously.
+        while (_alive(token) && FkImageActivity.instance.busy) {
+          await Future<void>.delayed(_pausePoll);
+        }
+        if (!_alive(token)) {
+          return;
+        }
         try {
-          final path = await resolvePageImagePath(page.chapterId, page.name);
+          final path = await _resolveIdleImage(page);
           if (!_alive(token)) {
             return;
           }
@@ -804,8 +973,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
             }
           }
           row.missing.remove(page);
-          row.loaded++;
-          _imagesLoaded++;
+          row.loaded = (row.loaded + 1).clamp(0, row.required);
         } catch (error) {
           if (!_alive(token)) {
             return;
@@ -815,7 +983,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
             'failed: $error',
           );
           row.failed++;
-          _imagesFailed++;
         }
         _bump();
       }
@@ -827,6 +994,28 @@ class FkIdleBackfill with WidgetsBindingObserver {
       row.scanning = false;
       _bump();
     }
+  }
+
+  /// Prefer a downloaded local file (like the detail page), then fall back to
+  /// the online page endpoint.
+  Future<String> _resolveIdleImage(_IdleMissing page) async {
+    final local = page.localPath?.trim();
+    if (local != null && local.isNotEmpty) {
+      try {
+        return await resolvePageImagePath(
+          page.chapterId,
+          page.name,
+          localPath: local,
+          localOnly: true,
+        );
+      } catch (error) {
+        debugPrient(
+          'idle local image ${page.chapterId}/${page.name} unavailable: '
+          '$error',
+        );
+      }
+    }
+    return resolvePageImagePath(page.chapterId, page.name);
   }
 
   void _bump() {
@@ -842,17 +1031,40 @@ class _IdleFavorite {
   ComicBasic? simple;
   int total = 0;
   int required = 0;
+
+  /// True once [required] has been frozen for this task-list entry.
+  bool requiredFixed = false;
+
+  /// Cached images when this favorite first entered the task list. `loaded` is
+  /// measured against it so images fetched by the detail page (or anything
+  /// else) also count towards this task.
+  int? initialCached;
   int loaded = 0;
   int failed = 0;
   bool scanning = false;
   bool done = false;
   bool scanned = false;
-  final List<({int chapterId, String name})> missing =
-      <({int chapterId, String name})>[];
+  final List<_IdleMissing> missing = <_IdleMissing>[];
 
-  void resetTaskStats() {
-    total = 0;
-    required = 0;
+  /// Hide favorites that were already fully cached before this launch.
+  ///
+  /// Keep rows that still need work, are being scanned, or were completed by
+  /// this session (loaded/failed counters are per launch).
+  bool get shouldShow =>
+      scanning ||
+      required > 0 ||
+      loaded > 0 ||
+      failed > 0 ||
+      missing.isNotEmpty ||
+      (!done && !scanned && total <= 0);
+
+  void resetTaskStats({bool clearBaseline = false}) {
+    if (clearBaseline) {
+      total = 0;
+      required = 0;
+      requiredFixed = false;
+      initialCached = null;
+    }
     loaded = 0;
     failed = 0;
     done = false;
@@ -871,4 +1083,17 @@ class _IdleFavorite {
     scanning: scanning,
     done: done,
   );
+}
+
+/// One image still missing from cache A, with an optional downloaded copy.
+class _IdleMissing {
+  const _IdleMissing({
+    required this.chapterId,
+    required this.name,
+    this.localPath,
+  });
+
+  final int chapterId;
+  final String name;
+  final String? localPath;
 }

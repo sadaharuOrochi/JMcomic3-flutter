@@ -5,22 +5,20 @@ import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/configs/fk_cache_root.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_alerts.dart';
 
+import '../db/fk_list_dao.dart';
 import 'fk_list_entry.dart';
 import 'fk_list_identity.dart';
-import 'fk_list_policy.dart';
 
 /// Location of the extracted payload for one list.
 class FkDiskPayload {
   const FkDiskPayload({
     required this.entries,
-    required this.segmentRanges,
     required this.total,
     required this.pageSize,
     required this.updatedAt,
   });
 
   final List<FkListEntry> entries;
-  final List<List<int>> segmentRanges;
   final int total;
   final int pageSize;
   final int updatedAt;
@@ -28,14 +26,11 @@ class FkDiskPayload {
   bool get isEmpty => entries.isEmpty;
 }
 
-/// JSONL payload store: a header line with segment ranges, then one
-/// `{"r":rank,"c":{...}}` object per comic.
+/// Membership payload store: one row per comic id, ordered by update time.
 ///
-/// There is no generic read/write method on the backend bridge, so this class
-/// talks to `dart:io` directly. Root resolution and probing come from the
-/// single global result in `fk_cache_root.dart`; failures are reported with
-/// their real error and code location, never silently degraded to another
-/// directory.
+/// Root resolution and probing come from the single global result in
+/// `fk_cache_root.dart`; failures are reported with their real error and code
+/// location, never silently degraded to another directory.
 class FkListDisk {
   FkListDisk({String? rootOverride}) : _rootOverride = rootOverride {
     _instances.add(this);
@@ -170,6 +165,22 @@ class FkListDisk {
 
   Future<FkDiskPayload?> read(FkListIdentity identity) async {
     await ensureReady();
+    final record = FkListDao.instance.read(identity);
+    if (record != null) {
+      final metaOnly = record.entries.isEmpty &&
+          record.nextServerPage == 0 &&
+          !record.complete;
+      if (!metaOnly) {
+        return FkDiskPayload(
+          entries: record.entries,
+          total: record.total,
+          pageSize: record.pageSize,
+          updatedAt: record.updatedAt,
+        );
+      }
+      // A slot imported by the "initialize database" step only carries
+      // metadata. Let the legacy payload below fill in the actual rows once.
+    }
     var candidate = _fileFor(identity);
     if (candidate == null) {
       return null;
@@ -196,7 +207,6 @@ class FkListDisk {
       if (lines.isEmpty) {
         return null;
       }
-      var segments = const <List<int>>[];
       var total = 0;
       var pageSize = 0;
       var updatedAt = 0;
@@ -207,16 +217,8 @@ class FkListDisk {
         total = _int(header['_total']);
         pageSize = _int(header['_pageSize']);
         updatedAt = _int(header['_updatedAt']);
-        final rawRanges = header['_seg'];
-        if (rawRanges is List) {
-          segments = [
-            for (final range in rawRanges)
-              if (range is List && range.length == 2)
-                [_int(range[0]), _int(range[1])],
-          ];
-        }
       }
-      final entries = <FkListEntry>[];
+      final byId = <int, FkListEntry>{};
       for (var i = firstLine; i < lines.length; i++) {
         final line = lines[i];
         if (line.isEmpty) {
@@ -226,20 +228,32 @@ class FkListDisk {
         if (decoded is Map<String, dynamic>) {
           final entry = FkListEntry.fromJson(decoded);
           if (entry.id != 0) {
-            entries.add(entry);
+            byId[entry.id] = entry;
           }
         }
       }
-      if (entries.isEmpty) {
+      if (byId.isEmpty) {
         return null;
       }
-      return FkDiskPayload(
+      final entries = byId.values.toList()
+        ..sort(compareFkListEntries);
+      final payload = FkDiskPayload(
         entries: entries,
-        segmentRanges: segments,
         total: total,
         pageSize: pageSize,
         updatedAt: updatedAt,
       );
+      // First access to a legacy payload imports it into SQLite.
+      FkListDao.instance.write(
+        identity,
+        entries,
+        total: total,
+        pageSize: pageSize,
+        updatedAt: updatedAt,
+        nextServerPage: 0,
+        complete: false,
+      );
+      return payload;
     } catch (e, stack) {
       debugPrient(
         'FkListDisk read failed for ${identity.key} (${source.path}): $e\n$stack',
@@ -248,56 +262,53 @@ class FkListDisk {
     }
   }
 
-  /// Rewrites the whole payload for [identity]; bounded by [fkDiskEntryLimit].
-  Future<void> write(
+  /// Upserts the whole membership payload for [identity].
+  ///
+  /// The cache is solidified user data, so nothing is truncated and rows are
+  /// never deleted. Returns false when the write failed, so the caller can
+  /// retry instead of dropping rows it just fetched.
+  Future<bool> write(
     FkListIdentity identity,
     List<FkListEntry> entries, {
-    required List<List<int>> segmentRanges,
     required int total,
     required int pageSize,
+    required int nextServerPage,
+    required bool complete,
     required int updatedAt,
   }) async {
     await ensureReady();
-    final file = _fileFor(identity);
-    if (file == null) {
-      reportFkCacheRootFailure('缓存写入失败：列表数据');
-      return;
-    }
     try {
-      final buffer = StringBuffer();
-      buffer.writeln(
-        jsonEncode({
-          '_seg': segmentRanges,
-          '_total': total,
-          '_pageSize': pageSize,
-          '_updatedAt': updatedAt,
-        }),
+      return FkListDao.instance.write(
+        identity,
+        entries,
+        total: total,
+        pageSize: pageSize,
+        nextServerPage: nextServerPage,
+        complete: complete,
+        updatedAt: updatedAt,
       );
-      final limit = entries.length > fkDiskEntryLimit
-          ? fkDiskEntryLimit
-          : entries.length;
-      for (var i = 0; i < limit; i++) {
-        buffer.writeln(jsonEncode(entries[i].toJson()));
-      }
-      await file.parent.create(recursive: true);
-      await file.writeAsString(buffer.toString(), flush: true);
     } catch (e, stack) {
       debugPrient(
-        'FkListDisk write failed for ${identity.key} (${file.path}): $e\n$stack',
+        'FkListDisk write failed for ${identity.key}: $e',
       );
       FkCacheAlerts.instance.report(
         '缓存写入失败：列表数据',
-        path: file.path,
+        path: FkListDao.instance.toString(),
         error: '$e',
         location: 'lib/fk_ext/list_cache/fk_list_disk.dart:FkListDisk.write',
         stack: stack.toString(),
       );
+      return false;
     }
   }
 
-  /// Size of the cached payload file, 0 when absent.
+  /// Size of the cached payload, 0 when absent.
   Future<int> fileSize(FkListIdentity identity) async {
     await ensureReady();
+    final size = FkListDao.instance.fileSize(identity);
+    if (size > 0) {
+      return size;
+    }
     for (final file in [
       _fileFor(identity),
       _legacyListsFileFor(identity),
@@ -318,6 +329,7 @@ class FkListDisk {
   }
 
   Future<void> delete(FkListIdentity identity) async {
+    FkListDao.instance.delete(identity);
     final files = [
       _fileFor(identity),
       _legacyListsFileFor(identity),
