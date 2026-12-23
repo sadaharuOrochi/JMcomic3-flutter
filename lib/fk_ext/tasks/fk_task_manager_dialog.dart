@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/configs/idle_keep_alive.dart';
 import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
@@ -573,7 +574,10 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             FilledButton.tonalIcon(
               onPressed: idle.cycleMode,
@@ -586,25 +590,31 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
                   : Icon(_idleModeIcon(stats.mode), size: 18),
               label: Text(_idleModeLabel(context, stats.mode)),
             ),
-            const SizedBox(width: 8),
             OutlinedButton.icon(
               onPressed: stats.computing
                   ? null
                   : () => unawaited(idle.refreshPreloadedCounts()),
               icon: const Icon(Icons.refresh, size: 18),
-              label: Text(context.l10n.tr('刷新统计', en: 'Refresh')),
+              label: Text(context.l10n.tr('刷新', en: 'Refresh')),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                context.l10n.tr(
-                  '收藏 ${stats.favoritesTotal} 本 · 完成 ${stats.favoritesDone} · 本次图片 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
-                  en: '${stats.favoritesTotal} favorites · ${stats.favoritesDone} done · ${stats.imagesLoaded} loaded · ${stats.imagesFailed} failed',
-                ),
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
+            _keepAliveButton(context),
           ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.tr(
+            '后台保活：激活后立即显示前台通知（前台也显示），保持网络可用；没有空闲任务或全部完成时自动关闭。',
+            en: 'Keep-alive: while active a foreground notification is shown (also in the foreground) so the network stays available; it closes when there is no idle work left or everything is done.',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          context.l10n.tr(
+            '收藏 ${stats.favoritesTotal} 本 · 完成 ${stats.favoritesDone} · 本次图片 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
+            en: '${stats.favoritesTotal} favorites · ${stats.favoritesDone} done · ${stats.imagesLoaded} loaded · ${stats.imagesFailed} failed',
+          ),
+          style: theme.textTheme.bodySmall,
         ),
         if (stats.running || stats.imagesLoaded > 0 || stats.startedAt != null)
           Text(
@@ -651,6 +661,35 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             _favoriteRow(context, favorite, stats.priorityComicId),
       ],
     );
+  }
+
+  Widget _keepAliveButton(BuildContext context) {
+    final active = idleKeepAliveEnabled();
+    final icon = Icon(
+      active ? Icons.notifications_active : Icons.notifications_off_outlined,
+      size: 18,
+    );
+    final label = Text(
+      active
+          ? context.l10n.tr('已激活', en: 'Active')
+          : context.l10n.tr('未激活', en: 'Inactive'),
+    );
+    Future<void> toggle() async {
+      await setIdleKeepAliveEnabled(!active);
+      if (mounted) setState(() {});
+    }
+
+    return active
+        ? FilledButton.icon(
+            onPressed: () => unawaited(toggle()),
+            icon: icon,
+            label: label,
+          )
+        : OutlinedButton.icon(
+            onPressed: () => unawaited(toggle()),
+            icon: icon,
+            label: label,
+          );
   }
 
   String _idleModeLabel(BuildContext context, FkIdleMode mode) {

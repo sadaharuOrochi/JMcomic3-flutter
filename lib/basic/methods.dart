@@ -965,6 +965,36 @@ class Methods {
     return await _invoke("get_download_and_export_to", "");
   }
 
+  /// Android power state: whether Battery Saver is on and whether this app is
+  /// exempt from battery optimizations (the power-save allowlist that also
+  /// decides whether a background app may use the network).
+  Future<Map<String, bool>> androidPowerStatus() async {
+    final raw = await _transport.invokePlatform('androidPowerStatus');
+    if (raw is! Map) {
+      throw const FormatException('Missing Android power status');
+    }
+    return <String, bool>{
+      'powerSaveMode': raw['powerSaveMode'] == true,
+      'ignoringBatteryOptimizations':
+          raw['ignoringBatteryOptimizations'] == true,
+    };
+  }
+
+  /// Opens the system prompt that adds this app to the power-save allowlist.
+  Future<void> androidRequestIgnoreBatteryOptimizations() async {
+    await _transport.invokePlatform('androidRequestIgnoreBatteryOptimizations');
+  }
+
+  /// Holds a foreground notification while the idle task downloads in the
+  /// background, so Android keeps background network available.
+  Future<void> androidStartIdleKeepAlive(String title) async {
+    await _transport.invokePlatform('androidStartIdleKeepAlive', title);
+  }
+
+  Future<void> androidStopIdleKeepAlive() async {
+    await _transport.invokePlatform('androidStopIdleKeepAlive');
+  }
+
   Future<String> getEffectiveDownloadDir() =>
       _invoke('get_effective_download_dir', '');
 

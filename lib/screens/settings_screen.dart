@@ -315,8 +315,8 @@ class _SettingsState extends State<SettingsScreen> {
                       icon: Icons.tune_outlined,
                       title: l10n.sectionSystemApp,
                       summary: l10n.tr(
-                        '缓存清理 · 日志 · 应用锁 · 更新与协议',
-                        en: 'Cache · Logs · App lock · Updates & terms',
+                        '缓存清理 · 日志 · 更新与协议',
+                        en: 'Cache · Logs · Updates & terms',
                       ),
                       children: [
                         ListTile(

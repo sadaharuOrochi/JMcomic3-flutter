@@ -4,6 +4,8 @@ import 'package:flutter/widgets.dart';
 import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/log.dart';
 import 'package:jmcomic3/basic/methods.dart';
+import 'package:jmcomic3/configs/battery_optimization.dart';
+import 'package:jmcomic3/configs/idle_keep_alive.dart';
 
 import '../list_cache/fk_list_cache.dart';
 import '../local/fk_block_list.dart';
@@ -165,6 +167,13 @@ class FkIdleBackfill with WidgetsBindingObserver {
   DateTime? _doneAt;
   int? _priorityId;
   int _runToken = 0;
+  int _pollTicks = 0;
+
+  /// Foreground notification held while the idle task has pending work.
+  bool _keepAliveRunning = false;
+  bool _keepAlivePending = false;
+  String _keepAliveTitle = '';
+  DateTime? _keepAliveRetryAt;
 
   bool get runningNow => _running;
 
@@ -229,11 +238,13 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _attached = true;
     WidgetsBinding.instance.addObserver(this);
     FkLocalFavorites.instance.revision.addListener(_onFavoritesChanged);
+    idleKeepAliveEvent.subscribe(_onKeepAliveConfig);
     _syncRows();
     unawaited(_restoreMode());
     // Resolve the cache root so `_canRun` does not wait for a list page just
     // to learn where cached images live.
     unawaited(FkListCache.instance.init());
+    unawaited(refreshFkBatteryStatus());
     unawaited(
       FkLocalFavorites.instance.init().then((_) {
         if (!_attached) {
@@ -243,7 +254,15 @@ class FkIdleBackfill with WidgetsBindingObserver {
         _maybeRun();
       }),
     );
-    _timer = Timer.periodic(_pollInterval, (_) => _maybeRun());
+    _timer = Timer.periodic(_pollInterval, (_) {
+      _pollTicks++;
+      // Re-read the power state regularly so turning Battery Saver off while
+      // the app stays in the background resumes the task on its own.
+      if (_pollTicks % 15 == 0) {
+        unawaited(refreshFkBatteryStatus());
+      }
+      _maybeRun();
+    });
     _maybeRun();
   }
 
@@ -259,6 +278,8 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _timer = null;
     WidgetsBinding.instance.removeObserver(this);
     FkLocalFavorites.instance.revision.removeListener(_onFavoritesChanged);
+    idleKeepAliveEvent.unsubscribe(_onKeepAliveConfig);
+    _stopKeepAlive();
     _bump();
   }
 
@@ -270,6 +291,15 @@ class FkIdleBackfill with WidgetsBindingObserver {
     }
     _background = background;
     _bump();
+    // The power state decides whether background requests are even possible.
+    unawaited(
+      refreshFkBatteryStatus().then((_) {
+        if (_attached) {
+          _bump();
+          _maybeRun();
+        }
+      }),
+    );
     if (background) {
       _maybeRun();
     }
@@ -510,7 +540,98 @@ class FkIdleBackfill with WidgetsBindingObserver {
     }
   }
 
+  /// Battery Saver denies network access to background apps that are not on
+  /// the power-save allowlist. A running keep-alive foreground service lifts
+  /// that restriction, so the task may continue in that case.
+  bool get _backgroundNetworkBlocked =>
+      _background &&
+      fkBatteryStatus.value.blocksBackgroundNetwork &&
+      !_keepAliveRunning;
+
+  bool get _hasPendingWork => _computing || _rows.any((row) => !row.done);
+
+  /// Starts/stops the foreground notification that keeps background network
+  /// available.
+  ///
+  /// It follows the activation toggle: turning it on starts the service right
+  /// away (even while the app is in the foreground), and it closes as soon as
+  /// there is no pending idle work, the task is paused, or the toggle is turned
+  /// off. Starting from the foreground also avoids the Android 12+ restriction
+  /// on starting foreground services from the background.
+  void _syncKeepAlive() {
+    if (!_attached) {
+      return;
+    }
+    final wanted =
+        idleKeepAliveEnabled() &&
+        _mode != FkIdleMode.paused &&
+        _hasPendingWork;
+    final title = idleKeepAliveTitle();
+    // Re-issue the start so a changed notification title is applied.
+    if (wanted && _keepAliveRunning && _keepAliveTitle != title) {
+      _keepAliveRunning = false;
+    }
+    if (wanted == _keepAliveRunning || _keepAlivePending) {
+      return;
+    }
+    final retryAt = _keepAliveRetryAt;
+    if (wanted && retryAt != null && DateTime.now().isBefore(retryAt)) {
+      return;
+    }
+    _keepAlivePending = true;
+    unawaited(
+      (wanted
+              ? methods.androidStartIdleKeepAlive(title)
+              : methods.androidStopIdleKeepAlive())
+          .then((_) {
+            _keepAliveRunning = wanted;
+            _keepAliveTitle = wanted ? title : '';
+            _keepAliveRetryAt = null;
+            _bump();
+            if (wanted) {
+              _maybeRun();
+            }
+          })
+          .catchError((Object error) {
+            _keepAliveRunning = false;
+            _keepAliveTitle = '';
+            // Do not hammer the platform when it keeps refusing the service.
+            _keepAliveRetryAt = DateTime.now().add(const Duration(seconds: 30));
+            debugPrient('idle keep-alive failed: $error');
+          })
+          .whenComplete(() {
+            _keepAlivePending = false;
+          }),
+    );
+  }
+
+  void _stopKeepAlive() {
+    _keepAliveRunning = false;
+    _keepAlivePending = false;
+    _keepAliveTitle = '';
+    _keepAliveRetryAt = null;
+    unawaited(
+      methods.androidStopIdleKeepAlive().catchError((Object error) {
+        debugPrient('idle keep-alive stop failed: $error');
+      }),
+    );
+  }
+
+  void _onKeepAliveConfig(_) {
+    if (!_attached) {
+      return;
+    }
+    _keepAliveRetryAt = null;
+    _bump();
+    _syncKeepAlive();
+  }
+
   bool get _canRun {
+    // Battery Saver denies network access to background apps that are not on
+    // the power-save allowlist; attempting requests would only fail them.
+    if (_backgroundNetworkBlocked) {
+      return false;
+    }
     if (_forceRun) {
       return true;
     }
@@ -532,6 +653,11 @@ class FkIdleBackfill with WidgetsBindingObserver {
   }
 
   String get _currentWaitReason {
+    if (_backgroundNetworkBlocked) {
+      return idleKeepAliveEnabled()
+          ? '后台网络受限，正在启动前台保活'
+          : '省电模式已禁止后台联网，请在空闲任务中激活后台保活或允许忽略电池优化';
+    }
     if (_mode == FkIdleMode.auto && !_background) {
       if (FkTaskManager.instance.preloadBusy) {
         return '等待预加载任务结束';
@@ -550,6 +676,13 @@ class FkIdleBackfill with WidgetsBindingObserver {
     if (_done) {
       final at = _doneAt;
       if (at != null && DateTime.now().difference(at) < _rescanAfter) {
+        return;
+      }
+      // `_done` only means every row finished, so a rescan would find nothing
+      // to retry. Skip it until the row list actually changes (for example a
+      // new favorite), otherwise the task loop would re-scan forever and the
+      // keep-alive notification would reappear every few seconds.
+      if (!_rows.any((row) => !row.done)) {
         return;
       }
       _resetForRescan();
@@ -1020,6 +1153,11 @@ class FkIdleBackfill with WidgetsBindingObserver {
 
   void _bump() {
     revision.value = revision.value + 1;
+    // Only keeps the already running notification in sync; when the toggle is
+    // off there is nothing to start or stop here.
+    if (idleKeepAliveEnabled()) {
+      _syncKeepAlive();
+    }
   }
 }
 

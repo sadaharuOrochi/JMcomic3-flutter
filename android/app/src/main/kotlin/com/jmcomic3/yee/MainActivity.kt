@@ -15,8 +15,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import android.view.KeyEvent
@@ -248,6 +250,66 @@ class MainActivity : FlutterActivity() {
         }
         if (call.method == "androidPickDirectory") {
             androidPickDirectory(call.arguments<String>(), result)
+            return
+        }
+        if (call.method == "androidPowerStatus") {
+            try {
+                val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                val ignoring = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    power.isIgnoringBatteryOptimizations(packageName)
+                } else {
+                    true
+                }
+                result.success(
+                    mapOf(
+                        "powerSaveMode" to power.isPowerSaveMode,
+                        "ignoringBatteryOptimizations" to ignoring,
+                    )
+                )
+            } catch (error: Exception) {
+                result.error("power_status", error.message, null)
+            }
+            return
+        }
+        if (call.method == "androidRequestIgnoreBatteryOptimizations") {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (!power.isIgnoringBatteryOptimizations(packageName)) {
+                        startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                .setData(Uri.parse("package:$packageName"))
+                        )
+                    }
+                }
+                result.success(null)
+            } catch (error: Exception) {
+                // Some ROMs reject the direct request; open the optimization list.
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    result.success(null)
+                } catch (fallback: Exception) {
+                    result.error("battery_optimization", fallback.message, null)
+                }
+            }
+            return
+        }
+        if (call.method == "androidStartIdleKeepAlive") {
+            try {
+                IdleKeepAliveService.start(this, call.arguments<String>() ?: "")
+                result.success(null)
+            } catch (error: Exception) {
+                result.error("idle_keep_alive", error.message, null)
+            }
+            return
+        }
+        if (call.method == "androidStopIdleKeepAlive") {
+            try {
+                IdleKeepAliveService.stop(this)
+                result.success(null)
+            } catch (error: Exception) {
+                result.error("idle_keep_alive", error.message, null)
+            }
             return
         }
         result.withCoroutine {

@@ -1,10 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/app_lock.dart';
+import 'package:jmcomic3/configs/battery_optimization.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
 import 'package:jmcomic3/configs/fk_cache_debug.dart';
 import 'package:jmcomic3/configs/fk_cache_root_setting.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
+import 'package:jmcomic3/configs/idle_keep_alive.dart';
 import 'package:jmcomic3/configs/my_tag_insert_index.dart';
 import 'package:jmcomic3/fk_ext/db/fk_db_backup.dart';
 import 'package:jmcomic3/fk_ext/db/fk_db_init.dart';
@@ -12,7 +14,6 @@ import 'package:jmcomic3/fk_ext/db/fk_db_settings.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_root_monitor.dart';
 import 'package:jmcomic3/fk_ext/fk_cache_transfer.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
-import 'package:jmcomic3/screens/components/dialogs.dart';
 import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/file_actions.dart';
 import 'package:jmcomic3/screens/components/fk_cache_permission_button.dart';
@@ -27,6 +28,79 @@ class PreloadSettingsScreen extends StatefulWidget {
 
 class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
   bool _dbBusy = false;
+  FkBatteryStatus _battery = fkBatteryStatus.value;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBattery();
+  }
+
+  Future<void> _loadBattery() async {
+    final status = await refreshFkBatteryStatus();
+    if (mounted) {
+      setState(() => _battery = status);
+    }
+  }
+
+  Future<void> _openBatteryOptimization() async {
+    try {
+      await requestIgnoreBatteryOptimizations();
+    } catch (error) {
+      if (mounted) {
+        defaultToast(context, '$error');
+      }
+    }
+    // The system dialog returns immediately; give the setting a moment to land.
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    final status = await refreshFkBatteryStatus();
+    if (mounted) {
+      setState(() => _battery = status);
+    }
+  }
+
+  Future<String?> _askText({
+    required String title,
+    required String current,
+    required String hint,
+  }) async {
+    final controller = TextEditingController(text: current);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(context.l10n.tr('取消', en: 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: Text(context.l10n.tr('确定', en: 'OK')),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    return result;
+  }
+
+  Future<void> _editKeepAliveTitle() async {
+    final value = await _askText(
+      title: context.l10n.tr('通知标题', en: 'Notification title'),
+      current: idleKeepAliveTitle(),
+      hint: defaultIdleKeepAliveTitle,
+    );
+    if (value == null) return;
+    await setIdleKeepAliveTitle(value);
+    if (mounted) setState(() {});
+  }
 
   Future<int?> _askNumber({
     required String title,
@@ -126,28 +200,6 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     );
     if (value == null) return;
     await setFkPreloadImageRetries(value);
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _chooseLockMode() async {
-    final l10n = context.l10n;
-    final resumeCheck = l10n.tr(
-      '激活时检查（后台超时才锁定）',
-      en: 'Check on resume (lock after timeout)',
-    );
-    final backgroundLock = l10n.tr(
-      '切后台立即锁定（超时内返回自动解锁）',
-      en: 'Lock on background (auto-unlock within timeout)',
-    );
-    final choice = await chooseListDialog(
-      context,
-      values: [resumeCheck, backgroundLock],
-      title: l10n.tr('锁定方式', en: 'Lock mode'),
-    );
-    if (choice == null) return;
-    await setLockMode(
-      choice == backgroundLock ? lockModeBackground : lockModeResumeCheck,
-    );
     if (mounted) setState(() {});
   }
 
@@ -402,42 +454,6 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
             onTap: _exportCache,
           ),
           const Divider(height: 1),
-          _sectionHeader(l10n.tr('应用锁', en: 'App lock')),
-          ListTile(
-            leading: const Icon(Icons.lock_outline),
-            title: Text(l10n.tr('应用锁', en: 'App lock')),
-            subtitle: Text(
-              l10n.tr(
-                '启动时和切到后台超过间隔后显示锁定页',
-                en: 'Show the lock screen on launch and after the background delay',
-              ),
-            ),
-            trailing: Switch(
-              value: currentAppLockEnabled(),
-              onChanged: (value) async {
-                await setAppLockEnabled(value);
-                if (mounted) setState(() {});
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.lock_clock_outlined),
-            title: Text(l10n.tr('锁定方式', en: 'Lock mode')),
-            subtitle: Text(
-              currentLockMode() == lockModeBackground
-                  ? l10n.tr(
-                      '切到后台立即锁定，超时内回来自动解锁',
-                      en: 'Locks on background; auto-unlocks if back within timeout',
-                    )
-                  : l10n.tr(
-                      '回到前台时检查后台时长，超过间隔才锁定',
-                      en: 'Checks background time on resume; locks after timeout',
-                    ),
-            ),
-            onTap: _chooseLockMode,
-          ),
-          const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.timer_outlined),
             title: Text(l10n.tr('后台锁定间隔（秒）', en: 'Background lock delay (s)')),
@@ -448,6 +464,48 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               ),
             ),
             onTap: _editLockSeconds,
+          ),
+          const Divider(height: 1),
+          _sectionHeader(l10n.tr('后台运行', en: 'Background')),
+          ListTile(
+            leading: const Icon(Icons.battery_saver_outlined),
+            title: Text(
+              l10n.tr('忽略电池优化', en: 'Ignore battery optimization'),
+            ),
+            subtitle: Text(
+              _battery.ignoringOptimizations
+                  ? l10n.tr(
+                      '已允许后台运行，开启省电模式也会继续预加载',
+                      en: 'Allowed; preloading keeps running even in battery saver',
+                    )
+                  : _battery.powerSaveMode
+                      ? l10n.tr(
+                          '当前开启了省电模式，系统会切断后台联网；点此允许后台运行',
+                          en: 'Battery saver is on and blocks background network; tap to allow',
+                        )
+                      : l10n.tr(
+                          '未加入白名单；开启省电模式后后台将无法下载，点此允许',
+                          en: 'Not exempt yet; battery saver would block background downloads',
+                        ),
+            ),
+            trailing: _battery.ignoringOptimizations
+                ? const Icon(Icons.check_circle_outline, size: 20)
+                : const Icon(Icons.chevron_right, size: 20),
+            onTap: _openBatteryOptimization,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.notifications_outlined),
+            title: Text(
+              l10n.tr('通知标题', en: 'Notification title'),
+            ),
+            subtitle: Text(
+              l10n.tr(
+                '空闲任务运行时的前台通知标题（当前「${idleKeepAliveTitle()}」）',
+                en: 'Foreground notification title while the idle task runs in the background (currently "${idleKeepAliveTitle()}")',
+              ),
+            ),
+            onTap: _editKeepAliveTitle,
           ),
           const Divider(height: 1),
           _sectionHeader(l10n.tr('列表预加载', en: 'List preload')),

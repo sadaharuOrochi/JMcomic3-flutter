@@ -10,6 +10,7 @@ import 'package:jmcomic3/configs/app_locale.dart';
 import 'package:jmcomic3/configs/app_orientation.dart';
 import 'package:jmcomic3/configs/display_jmcode.dart';
 import 'package:jmcomic3/configs/download_thread_count.dart';
+import 'package:jmcomic3/configs/idle_keep_alive.dart';
 import 'package:jmcomic3/configs/no_animation.dart';
 import 'package:jmcomic3/configs/pager_column_number.dart';
 import 'package:jmcomic3/configs/pager_cover_rate.dart';
@@ -112,6 +113,7 @@ Future initConfigs(BuildContext context) async {
     FkViewLog.instance.init(),
     initFkPreloadSettings(),
     initAppLock(),
+    initIdleKeepAlive(),
     initDetailImageColumns(),
     initPagerStatusExpanded(),
     initMyTagInsertIndex(),

@@ -17,7 +17,13 @@ class AppLockGate extends StatefulWidget {
 }
 
 class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
+  /// Unlock gesture is required.
   bool _locked = false;
+
+  /// Left the foreground: cover immediately so the retained surface (and the
+  /// recents snapshot taken from it) never shows the previous screen.
+  bool _masked = false;
+
   bool _initialApplied = false;
   DateTime? _pausedAt;
 
@@ -33,9 +39,11 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
       return;
     }
     _initialApplied = true;
-    final enabled = currentAppLockEnabled();
-    if (enabled) {
-      setState(() => _locked = true);
+    if (currentAppLockEnabled()) {
+      setState(() {
+        _locked = true;
+        _masked = true;
+      });
     }
   }
 
@@ -49,44 +57,66 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
-      case AppLifecycleState.paused:
+      case AppLifecycleState.inactive:
+        // Still rendering here: this frame puts the cover into the surface, so
+        // neither the resume transition nor the recents snapshot shows the
+        // unlocked screen. The start time is not recorded: system dialogs and
+        // the notification shade also move the app to inactive.
+        _cover();
+        break;
       case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
         _pausedAt ??= DateTime.now();
-        if (currentAppLockEnabled() && lockImmediatelyOnBackground()) {
-          // Mode B: lock as soon as the app leaves the foreground.
-          _locked = true;
-        }
+        _cover();
         break;
       case AppLifecycleState.resumed:
-        final pausedAt = _pausedAt;
-        _pausedAt = null;
-        if (!currentAppLockEnabled() || pausedAt == null) {
-          return;
-        }
-        final seconds = DateTime.now().difference(pausedAt).inSeconds;
-        if (lockImmediatelyOnBackground()) {
-          // Mode B: auto-unlock only when the app returns within the interval.
-          if (seconds < currentLockBackgroundSeconds()) {
-            if (_locked && mounted) setState(() => _locked = false);
-          } else if (mounted) {
-            setState(() => _locked = true);
-          }
-        } else if (seconds >= currentLockBackgroundSeconds() &&
-            mounted) {
-          // Mode A: lock only when the background stay exceeded the interval.
-          setState(() => _locked = true);
-        }
+        _onResumed();
         break;
       default:
         break;
     }
   }
 
+  void _cover() {
+    if (!currentAppLockEnabled()) {
+      return;
+    }
+    if (!_masked) {
+      setState(() => _masked = true);
+    }
+    // Frames stop being produced once the app is paused, so force this one to
+    // make sure the cover really lands in the surface.
+    WidgetsBinding.instance.scheduleForcedFrame();
+  }
+
+  void _onResumed() {
+    final pausedAt = _pausedAt;
+    _pausedAt = null;
+    if (!currentAppLockEnabled() || pausedAt == null) {
+      // Only briefly obscured by a system dialog: drop the cover, no background
+      // time is accumulated.
+      if (_masked) setState(() => _masked = false);
+      return;
+    }
+    final seconds = DateTime.now().difference(pausedAt).inSeconds;
+    // Both the cover and the lock state are decided in the same frame: a quick
+    // return rebuilds straight to the content, a long stay straight to the
+    // lock screen.
+    final shouldLock = seconds >= currentLockBackgroundSeconds();
+    setState(() {
+      _masked = false;
+      _locked = shouldLock;
+    });
+  }
+
   void _unlock() {
     if (!_locked) {
       return;
     }
-    setState(() => _locked = false);
+    setState(() {
+      _locked = false;
+      _masked = false;
+    });
   }
 
   @override
@@ -94,7 +124,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     return Stack(
       children: [
         widget.child,
-        if (_locked)
+        if (_masked || _locked)
           Positioned.fill(
             child: AppLockScreen(onUnlock: _unlock),
           ),
