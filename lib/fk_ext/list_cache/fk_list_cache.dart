@@ -114,8 +114,47 @@ class FkListCache {
   final Map<String, FkUpdateCheckState> _updateStates =
       <String, FkUpdateCheckState>{};
 
+  /// Lists whose cache received new rows from an update check but whose pager
+  /// has not been reloaded yet. The nav bar shows a refresh icon for them.
+  final Set<String> _pendingUpdates = <String>{};
+
+  /// Last request outcome per list: positive = consecutive successes,
+  /// negative = consecutive failures.
+  final Map<String, int> _dataStreaks = <String, int>{};
+  final Map<String, int> _coverStreaks = <String, int>{};
+
   FkUpdateCheckState updateStateOf(FkListIdentity identity) =>
       _updateStates.putIfAbsent(identity.key, () => FkUpdateCheckState());
+
+  /// True when an update check found new rows for [identity] and the visible
+  /// list has not been refreshed since.
+  bool hasPendingUpdate(FkListIdentity identity) =>
+      _pendingUpdates.contains(identity.key);
+
+  /// Hides the nav-bar refresh icon after the list was reloaded.
+  void clearPendingUpdate(FkListIdentity identity) {
+    if (_pendingUpdates.remove(identity.key)) {
+      store.revision.value++;
+    }
+  }
+
+  /// Streak of the list's page requests, or null before the first one.
+  ({bool ok, int count})? dataRequestStreak(FkListIdentity identity) {
+    final value = _dataStreaks[identity.key] ?? 0;
+    if (value == 0) {
+      return null;
+    }
+    return (ok: value > 0, count: value.abs());
+  }
+
+  /// Streak of the list's cover requests, or null before the first one.
+  ({bool ok, int count})? coverRequestStreak(FkListIdentity identity) {
+    final value = _coverStreaks[identity.key] ?? 0;
+    if (value == 0) {
+      return null;
+    }
+    return (ok: value > 0, count: value.abs());
+  }
 
   /// Progress of the background list-cover prefetch, for the debug dialog.
   ({int total, int success, int failed, int active, int pending, int page})
@@ -526,6 +565,7 @@ class FkListCache {
       final hadCache = slot.entries.isNotEmpty;
       final oldTotal = slot.total;
       final fresh = await _fetchFreshList(identity, 1);
+      _noteDataRequest(key, true);
       if (!active()) {
         return;
       }
@@ -545,6 +585,11 @@ class FkListCache {
       state
         ..phase = FkUpdateCheckPhase.updating
         ..updated = true;
+      if (hadCache) {
+        // Only a list that was already on screen can be stale; a first-ever
+        // load is rendered from this fresh page anyway.
+        _pendingUpdates.add(key);
+      }
       store.ingest(slot, fresh);
       final shrinkOrShift = fresh.total > 0 &&
           oldTotal > 0 &&
@@ -594,6 +639,7 @@ class FkListCache {
         ensurePreload(identity);
       }
     } catch (e) {
+      _noteDataRequest(key, false);
       state
         ..phase = FkUpdateCheckPhase.failed
         ..error = '$e'
@@ -653,6 +699,9 @@ class FkListCache {
     _updateTokens.clear();
     _updateChecked.clear();
     _updateStates.clear();
+    _pendingUpdates.clear();
+    _dataStreaks.clear();
+    _coverStreaks.clear();
     updateNotice.value = null;
     debugPrient('FkListCache cleared');
   }
@@ -717,6 +766,29 @@ class FkListCache {
   }
 
   bool _isActive(String key, int token) => !_disposed && _active[key] == token;
+
+  /// Records the outcome of one request so the task manager can show whether
+  /// the latest one worked and how many in a row did.
+  void _noteDataRequest(String key, bool ok) {
+    final current = _dataStreaks[key] ?? 0;
+    if (ok) {
+      _dataStreaks[key] = current > 0 ? current + 1 : 1;
+    } else {
+      _dataStreaks[key] = current < 0 ? current - 1 : -1;
+    }
+  }
+
+  void _noteCoverRequest(String key, bool ok) {
+    if (key.isEmpty) {
+      return;
+    }
+    final current = _coverStreaks[key] ?? 0;
+    if (ok) {
+      _coverStreaks[key] = current > 0 ? current + 1 : 1;
+    } else {
+      _coverStreaks[key] = current < 0 ? current - 1 : -1;
+    }
+  }
 
   /// Queues the page's 3x4 covers for background caching.
   void _enqueueCovers(List<ComicSimple> comics, int page, String owner) {
@@ -786,6 +858,7 @@ class FkListCache {
               debugPrient('cover prefetch $comicId failed: $error');
             })
             .whenComplete(() {
+              _noteCoverRequest(owner, ok);
               _coverWorkers--;
               final active = (_coverActiveByList[owner] ?? 1) - 1;
               _coverActiveByList[owner] = active < 0 ? 0 : active;
@@ -1041,6 +1114,7 @@ class FkListCache {
       preload.requestingPage = page;
       try {
         final response = await _call(identity, page);
+        _noteDataRequest(key, true);
         preload.requestStartedAt = null;
         preload.requestingPage = 0;
         if (!_isActive(key, token)) {
@@ -1068,6 +1142,7 @@ class FkListCache {
         _enqueueCovers(response.content, page, identity.key);
         return response.content.length;
       } catch (e) {
+        _noteDataRequest(key, false);
         preload.requestStartedAt = null;
         preload.requestingPage = 0;
         final elapsed = DateTime.now().difference(started).inMilliseconds;

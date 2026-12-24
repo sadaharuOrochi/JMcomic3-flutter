@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_button.dart';
+import 'package:jmcomic3/fk_ext/tasks/fk_task_manager_dialog.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/about_screen.dart';
 import 'package:jmcomic3/screens/components/avatar.dart';
@@ -58,6 +60,9 @@ class _UserScreenState extends State<UserScreen>
         title: Text(context.l10n.profile),
         actions: [
           const FkCachePermissionButton(),
+          FkTaskManagerButton(
+            onPressed: () => showFkTaskManagerDialog(context),
+          ),
           if (MediaQuery.sizeOf(context).width < 600) ...[
             _buildSettingsIcon(),
             if (normalPlatform) _buildAboutIcon(),

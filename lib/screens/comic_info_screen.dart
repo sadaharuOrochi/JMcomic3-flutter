@@ -85,7 +85,6 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   static const _contentWidth = 800.0;
   bool _favouriteLoading = false;
   bool _refreshing = false;
-  bool _refreshingPreloaded = false;
   String _preloadSignature = '';
   bool _isDownloaded = false;
   int _selectedChapterId = 0;
@@ -598,40 +597,22 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       final signature = '${detail.chapterId}:${detail.cached}';
       if (signature != _preloadSignature) {
         _preloadSignature = signature;
+        final comicId = widget.comicId;
+        final chapterId = detail.chapterId;
+        FkTaskManager.instance.noteDetailRecountStart(chapterId);
         unawaited(
-          FkImageCacheIndex.instance.recountChapter(
-            widget.comicId,
-            detail.chapterId,
-          ),
+          FkImageCacheIndex.instance
+              .recountChapter(comicId, chapterId)
+              .then(
+                (cached) => FkTaskManager.instance.noteDetailRecountDone(
+                  chapterId: chapterId,
+                  cached: cached,
+                ),
+              ),
         );
       }
     }
     setState(() => _imageRevision++);
-  }
-
-  Future<void> _refreshPreloadedCounts() async {
-    if (_refreshingPreloaded) {
-      return;
-    }
-    setState(() => _refreshingPreloaded = true);
-    try {
-      await FkImageCacheIndex.instance.init();
-      await FkImageCacheIndex.instance.recountComic(widget.comicId);
-      final preloaded = FkImageCacheIndex.instance.preloadedOf(widget.comicId);
-      if (mounted) {
-        defaultToast(
-          context,
-          context.l10n.tr(
-            '已更新预加载图片：$preloaded 张',
-            en: 'Preloaded images updated: $preloaded',
-          ),
-        );
-      }
-    } catch (error) {
-      if (mounted) defaultToast(context, '$error');
-    } finally {
-      if (mounted) setState(() => _refreshingPreloaded = false);
-    }
   }
 
   Future<void> _initFavorite() async {
@@ -851,14 +832,6 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               actions: [
                 const FkCachePermissionButton(),
                 _preloadCountBadge(),
-                _navButton(
-                  Icons.cached,
-                  _refreshingPreloaded ? null : _refreshPreloadedCounts,
-                  context.l10n.tr(
-                    '刷新预加载图片数量',
-                    en: 'Refresh preloaded image count',
-                  ),
-                ),
                 FkTaskManagerButton(
                   onPressed: () => showFkTaskManagerDialog(context),
                 ),

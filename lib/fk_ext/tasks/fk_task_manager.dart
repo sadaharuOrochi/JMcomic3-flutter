@@ -56,6 +56,13 @@ class FkDetailPreloadStats {
   final FkDetailDataLoad albumLoad = FkDetailDataLoad();
   final FkDetailDataLoad chapterLoad = FkDetailDataLoad();
 
+  /// Result of the actual-disk recount for [recountChapterId]: how many files
+  /// cache A really holds versus the in-memory progress above.
+  int recountChapterId = 0;
+  int recountCached = 0;
+  bool recountRunning = false;
+  DateTime? recountedAt;
+
   int get cached => alreadyCached + loaded;
 
   int get remaining {
@@ -90,6 +97,10 @@ class FkDetailPreloadStats {
     running = false;
     note = '';
     chapterLoad.reset();
+    recountChapterId = 0;
+    recountCached = 0;
+    recountRunning = false;
+    recountedAt = null;
   }
 }
 
@@ -323,6 +334,37 @@ class FkTaskManager with WidgetsBindingObserver {
     _bump();
   }
 
+  /// Marks that the real cache-A file count of [chapterId] is being measured.
+  void noteDetailRecountStart(int chapterId) {
+    if (_kind != FkPreloadTaskKind.detail || chapterId <= 0) {
+      return;
+    }
+    if (_detail.chapterId != chapterId) {
+      return;
+    }
+    _detail
+      ..recountChapterId = chapterId
+      ..recountRunning = true;
+    _bump();
+  }
+
+  /// Stores the measured cache-A count so the task manager can compare it with
+  /// the in-memory progress.
+  void noteDetailRecountDone({required int chapterId, required int cached}) {
+    if (_kind != FkPreloadTaskKind.detail) {
+      return;
+    }
+    if (_detail.chapterId != chapterId) {
+      return;
+    }
+    _detail
+      ..recountChapterId = chapterId
+      ..recountCached = cached
+      ..recountRunning = false
+      ..recountedAt = DateTime.now();
+    _bump();
+  }
+
   /// Stops the old chapter's image work before its replacement is fetched.
   void prepareDetailChapter({
     required int chapterId,
@@ -341,7 +383,11 @@ class FkTaskManager with WidgetsBindingObserver {
       ..loaded = 0
       ..failed = 0
       ..note = ''
-      ..chapterLoad.reset();
+      ..chapterLoad.reset()
+      ..recountChapterId = 0
+      ..recountCached = 0
+      ..recountRunning = false
+      ..recountedAt = null;
     _detailNames.clear();
     _detailLocalPaths.clear();
     _detailFailedNames.clear();

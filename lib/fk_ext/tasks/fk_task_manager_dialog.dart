@@ -219,6 +219,9 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final covers = cache.listCoverStats(identity);
     final cachedPages = cache.cachedPages(identity).length;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final neededCovers =
+        covers.loaded + covers.failed + covers.pending + covers.active;
     final dataRunning = preload?.running ?? false;
     final paused = cache.preloadPaused(identity);
     final dataState = paused
@@ -247,6 +250,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           context,
           title: context.l10n.tr('数据预加载', en: 'Page data'),
           icon: Icons.cloud_download_outlined,
+          streak: cache.dataRequestStreak(identity),
           progress: _progressRatio(
             done: (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
             failed: preload?.failed ?? 0,
@@ -255,13 +259,36 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
               (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
             ),
           ),
-          lines: [
-            dataState,
-            context.l10n.tr(
-              '本次成功 ${preload?.succeeded ?? 0} 页 · 失败 ${preload?.failed ?? 0} 页 · 可服务 $cachedPages 页',
-              en: '${preload?.succeeded ?? 0} ok · ${preload?.failed ?? 0} failed · $cachedPages cached pages',
+          lines: const [],
+          rows: [
+            _infoRow(context, context.l10n.tr('状态', en: 'State'), dataState),
+            _infoRow(
+              context,
+              context.l10n.tr('成功页', en: 'OK pages'),
+              context.l10n.tr(
+                '本次 ${preload?.succeeded ?? 0} 页',
+                en: '${preload?.succeeded ?? 0} this run',
+              ),
             ),
-            _updateCheckLine(context, update),
+            _infoRow(
+              context,
+              context.l10n.tr('失败页', en: 'Failed'),
+              context.l10n.tr(
+                '本次 ${preload?.failed ?? 0} 页',
+                en: '${preload?.failed ?? 0} this run',
+              ),
+              valueColor: (preload?.failed ?? 0) > 0 ? scheme.error : null,
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('可服务', en: 'Cached'),
+              context.l10n.tr('$cachedPages 页', en: '$cachedPages pages'),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('更新检查', en: 'Update'),
+              _updateCheckLine(context, update),
+            ),
           ],
           actions: [
             OutlinedButton.icon(
@@ -300,23 +327,83 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           context,
           title: context.l10n.tr('图片预加载', en: 'Cover images'),
           icon: Icons.image_outlined,
+          streak: cache.coverRequestStreak(identity),
           progress: _progressRatio(
             done: covers.loaded,
             failed: covers.failed,
             total:
                 covers.loaded + covers.failed + covers.pending + covers.active,
           ),
-          lines: [
-            context.l10n.tr(
-              '列表共 ${covers.totalEntries} 项 · 已缓存 ${covers.cachedFound} · 缺失 ${covers.missing}',
-              en: '${covers.totalEntries} entries · ${covers.cachedFound} cached · ${covers.missing} missing',
+          lines: const [],
+          rows: [
+            _infoRow(
+              context,
+              context.l10n.tr('列表条目', en: 'Entries'),
+              context.l10n.tr(
+                '${covers.totalEntries} 项',
+                en: '${covers.totalEntries} entries',
+              ),
             ),
-            context.l10n.tr(
-              '本次需要 ${covers.loaded + covers.failed + covers.pending + covers.active} · 已完成 ${covers.loaded} · 失败 ${covers.failed} · 待处理 ${covers.pending} · 进行中 ${covers.active}',
-              en: '${covers.loaded + covers.failed + covers.pending + covers.active} needed · ${covers.loaded} done · ${covers.failed} failed · ${covers.pending} pending · ${covers.active} active',
+            _infoRow(
+              context,
+              context.l10n.tr('已缓存', en: 'Cached'),
+              context.l10n.tr(
+                '${covers.cachedFound} 项',
+                en: '${covers.cachedFound} entries',
+              ),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('缺失', en: 'Missing'),
+              context.l10n.tr(
+                '${covers.missing} 项',
+                en: '${covers.missing} entries',
+              ),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('本次需要', en: 'Needed'),
+              context.l10n.tr('$neededCovers 项', en: '$neededCovers entries'),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('已完成', en: 'Done'),
+              context.l10n.tr(
+                '${covers.loaded} 项',
+                en: '${covers.loaded} entries',
+              ),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('失败', en: 'Failed'),
+              context.l10n.tr(
+                '${covers.failed} 项',
+                en: '${covers.failed} entries',
+              ),
+              valueColor: covers.failed > 0 ? scheme.error : null,
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('待处理', en: 'Pending'),
+              context.l10n.tr(
+                '${covers.pending} 项',
+                en: '${covers.pending} entries',
+              ),
+            ),
+            _infoRow(
+              context,
+              context.l10n.tr('进行中', en: 'Active'),
+              context.l10n.tr(
+                '${covers.active} 项',
+                en: '${covers.active} entries',
+              ),
             ),
             if (covers.scanning)
-              context.l10n.tr('正在扫描列表缺失图片…', en: 'Scanning missing covers…'),
+              _infoRow(
+                context,
+                context.l10n.tr('扫描', en: 'Scan'),
+                context.l10n.tr('正在扫描列表缺失图片…', en: 'Scanning missing covers…'),
+              ),
           ],
           actions: [
             OutlinedButton.icon(
@@ -395,31 +482,31 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     final elapsed = _formatElapsed(update.elapsed);
     switch (update.phase) {
       case FkUpdateCheckPhase.idle:
-        return context.l10n.tr('更新检查：未开始', en: 'Update check: idle');
+        return context.l10n.tr('未开始', en: 'idle');
       case FkUpdateCheckPhase.requesting:
         return context.l10n.tr(
-          '更新检查：请求首页中 · $elapsed',
-          en: 'Update check: requesting page 1 · $elapsed',
+          '请求首页中 · $elapsed',
+          en: 'requesting page 1 · $elapsed',
         );
       case FkUpdateCheckPhase.updating:
         return context.l10n.tr(
-          '更新检查：发现更新，补齐第 ${update.pagesFetched} 页 · $elapsed',
-          en: 'Update check: filling page ${update.pagesFetched} · $elapsed',
+          '发现更新，补齐第 ${update.pagesFetched} 页 · $elapsed',
+          en: 'filling page ${update.pagesFetched} · $elapsed',
         );
       case FkUpdateCheckPhase.noUpdate:
         return context.l10n.tr(
-          '更新检查：已完成，无更新 · $elapsed',
-          en: 'Update check: done, no update · $elapsed',
+          '已完成，无更新 · $elapsed',
+          en: 'done, no update · $elapsed',
         );
       case FkUpdateCheckPhase.synced:
         return context.l10n.tr(
-          '更新检查：已补齐到原缓存 · ${update.pagesFetched} 页 · $elapsed',
-          en: 'Update check: synced · ${update.pagesFetched} pages · $elapsed',
+          '已补齐到原缓存 · ${update.pagesFetched} 页 · $elapsed',
+          en: 'synced · ${update.pagesFetched} pages · $elapsed',
         );
       case FkUpdateCheckPhase.failed:
         return context.l10n.tr(
-          '更新检查：失败 · ${update.error}',
-          en: 'Update check: failed · ${update.error}',
+          '失败 · ${update.error}',
+          en: 'failed · ${update.error}',
         );
     }
   }
@@ -427,37 +514,15 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
   Widget _detailBlock(BuildContext context) {
     final manager = FkTaskManager.instance;
     final stats = manager.detail;
-    final theme = Theme.of(context);
+    final scheme = Theme.of(context).colorScheme;
     if (stats.comicId <= 0) {
       return _emptyText(
         context,
         context.l10n.tr('当前没有详情预加载任务', en: 'No detail preload task'),
       );
     }
-    final dataLine = stats.dataLoaded
-        ? context.l10n.tr(
-            '已加载 · 共 ${stats.total} 张图片',
-            en: 'Loaded · ${stats.total} images',
-          )
-        : context.l10n.tr('章节数据加载中…', en: 'Loading chapter data…');
     final albumSource = _detailDataSource(context, stats.albumLoad);
     final chapterSource = _detailDataSource(context, stats.chapterLoad);
-    final refreshing =
-        stats.albumLoad.refreshPending || stats.chapterLoad.refreshPending;
-    final interfaceLine = stats.interfaceCalled
-        ? context.l10n.tr(
-            '详情任务耗时（接口）${_formatApiElapsed(stats.interfaceElapsed)}',
-            en: 'Detail task (interface) ${_formatApiElapsed(stats.interfaceElapsed)}',
-          )
-        : refreshing
-        ? context.l10n.tr(
-            '详情任务耗时 0s（缓存命中，后台接口刷新中）',
-            en: 'Detail task 0s (cache hit; background interface refresh)',
-          )
-        : context.l10n.tr(
-            '详情任务耗时 0s（未调用接口，使用缓存）',
-            en: 'Detail task 0s (cache only, no interface call)',
-          );
     final runLine = stats.running
         ? context.l10n.tr('正在预加载图片', en: 'Downloading images')
         : stats.failed > 0
@@ -465,53 +530,151 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         : stats.total > 0
         ? context.l10n.tr('已完成', en: 'Done')
         : context.l10n.tr('等待数据', en: 'Waiting for data');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          '${stats.comicName} · ${stats.chapterName.isEmpty ? '章节 ${stats.chapterId}' : stats.chapterName}',
-          style: theme.textTheme.bodySmall,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 8),
-        _blockCard(
+    final chapterLabel = stats.chapterName.isEmpty
+        ? context.l10n.tr(
+            '章节 ${stats.chapterId}',
+            en: 'Chapter ${stats.chapterId}',
+          )
+        : stats.chapterName;
+    final imageProgress = stats.dataLoaded
+        ? context.l10n.tr(
+            '已缓存 ${stats.cached} / ${stats.total} · 剩余 ${stats.remaining}',
+            en: '${stats.cached} / ${stats.total} cached · ${stats.remaining} left',
+          )
+        : context.l10n.tr('章节数据加载中…', en: 'Loading chapter data…');
+    final thisRun = context.l10n.tr(
+      '新增 ${stats.loaded} 张 · 失败 ${stats.failed}',
+      en: '${stats.loaded} loaded · ${stats.failed} failed',
+    );
+    final apiTime = stats.interfaceCalled
+        ? context.l10n.tr(
+            '${_formatApiElapsed(stats.interfaceElapsed)}（详情 + 章节接口）',
+            en: '${_formatApiElapsed(stats.interfaceElapsed)} (album + chapter)',
+          )
+        : context.l10n.tr(
+            '0s（未调用接口，使用缓存）',
+            en: '0s (cache only, no interface call)',
+          );
+    return _blockCard(
+      context,
+      title: context.l10n.tr('详情任务', en: 'Detail task'),
+      icon: Icons.menu_book_outlined,
+      progress: _progressRatio(
+        done: stats.cached,
+        failed: stats.failed,
+        total: stats.total,
+      ),
+      lines: const [],
+      rows: [
+        _infoRow(
           context,
-          title: context.l10n.tr('详情数据', en: 'Chapter data'),
-          icon: Icons.menu_book_outlined,
-          lines: [
-            dataLine,
-            context.l10n.tr(
-              '数据来源：详情 $albumSource · 章节 $chapterSource',
-              en: 'Source: album $albumSource · chapter $chapterSource',
-            ),
-            interfaceLine,
-          ],
-          actions: const [],
+          context.l10n.tr('作品', en: 'Comic'),
+          stats.comicName.trim().isEmpty
+              ? 'ID ${stats.comicId}'
+              : stats.comicName,
         ),
-        const SizedBox(height: 8),
-        _blockCard(
+        _infoRow(context, context.l10n.tr('章节', en: 'Chapter'), chapterLabel),
+        _infoRow(
           context,
-          title: context.l10n.tr('详情图片', en: 'Detail images'),
-          icon: Icons.photo_library_outlined,
-          lines: [
-            runLine,
-            context.l10n.tr(
-              '共 ${stats.total} 张 · 已缓存 ${stats.cached} · 剩余 ${stats.remaining}',
-              en: '${stats.total} total · ${stats.cached} cached · ${stats.remaining} left',
-            ),
-            context.l10n.tr(
-              '本次新增 ${stats.loaded} · 失败 ${stats.failed}',
-              en: '${stats.loaded} loaded this run · ${stats.failed} failed',
-            ),
-            context.l10n.tr(
-              '详情页图片只由预加载任务下载，失败后会自动重新预加载直到完成',
-              en: 'Detail images are downloaded by the preload task only; failures retry automatically until complete',
-            ),
-          ],
-          actions: const [],
+          context.l10n.tr('图片进度', en: 'Images'),
+          imageProgress,
+          bold: true,
+        ),
+        _infoRow(context, context.l10n.tr('本次新增', en: 'This run'), thisRun),
+        _infoRow(
+          context,
+          context.l10n.tr('详情接口', en: 'Album API'),
+          albumSource,
+        ),
+        _infoRow(
+          context,
+          context.l10n.tr('章节接口', en: 'Chapter API'),
+          chapterSource,
+        ),
+        _infoRow(
+          context,
+          context.l10n.tr('数量校准', en: 'Disk recount'),
+          _recountLine(context, stats),
+        ),
+        _infoRow(context, context.l10n.tr('接口耗时', en: 'API time'), apiTime),
+        _infoRow(
+          context,
+          context.l10n.tr('任务状态', en: 'Status'),
+          runLine,
+          valueColor: stats.failed > 0 ? scheme.error : null,
         ),
       ],
+      actions: const [],
+    );
+  }
+
+  /// Compares the measured cache-A file count with the in-memory progress,
+  /// which is the "actual cached images" calibration the detail page runs when
+  /// a chapter finishes preloading.
+  String _recountLine(BuildContext context, FkDetailPreloadStats stats) {
+    if (stats.recountRunning) {
+      return context.l10n.tr(
+        '正在测量磁盘实际数量…',
+        en: 'Measuring actual cache files…',
+      );
+    }
+    if (stats.recountChapterId != stats.chapterId ||
+        stats.recountedAt == null) {
+      return context.l10n.tr(
+        '等待本章预加载完成后校准',
+        en: 'Runs when this chapter finishes preloading',
+      );
+    }
+    final diff = stats.cached - stats.recountCached;
+    return context.l10n.tr(
+      '磁盘实际 ${stats.recountCached} 张 · 界面计数 ${stats.cached} 张'
+      '${diff == 0 ? '（一致）' : '（差 $diff）'} · ${_formatClock(stats.recountedAt!)}',
+      en:
+          'disk ${stats.recountCached} · shown ${stats.cached}'
+          '${diff == 0 ? ' (match)' : ' (diff $diff)'} · ${_formatClock(stats.recountedAt!)}',
+    );
+  }
+
+  String _formatClock(DateTime time) {
+    String two(int value) => value < 10 ? '0$value' : '$value';
+    return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+  }
+
+  Widget _infoRow(
+    BuildContext context,
+    String label,
+    String value, {
+    Color? valueColor,
+    bool bold = false,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 64,
+            child: Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              value,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: valueColor,
+                fontWeight: bold ? FontWeight.w600 : null,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -522,6 +685,8 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
     required List<String> lines,
     required List<Widget> actions,
     Widget? progress,
+    List<Widget> rows = const [],
+    ({bool ok, int count})? streak,
   }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
@@ -545,10 +710,15 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (streak != null) ...[
+                const SizedBox(width: 8),
+                _streakIndicator(context, streak),
+              ],
             ],
           ),
           const SizedBox(height: 6),
-          if (progress != null) progress,
+          ?progress,
+          ...rows,
           for (final line in lines)
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
@@ -558,6 +728,43 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             const SizedBox(height: 4),
             Wrap(spacing: 8, runSpacing: 4, children: actions),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Round status light: green when the latest request succeeded, red when it
+  /// failed; the number is the current consecutive success/failure streak.
+  Widget _streakIndicator(BuildContext context, ({bool ok, int count}) streak) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final color = streak.ok ? const Color(0xFF2E7D32) : scheme.error;
+    return Tooltip(
+      message: streak.ok
+          ? context.l10n.tr(
+              '最近连续成功 ${streak.count} 次',
+              en: '${streak.count} consecutive successes',
+            )
+          : context.l10n.tr(
+              '最近连续失败 ${streak.count} 次',
+              en: '${streak.count} consecutive failures',
+            ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            '${streak.count}',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ],
       ),
     );

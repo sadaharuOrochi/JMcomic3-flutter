@@ -58,8 +58,8 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
       notice.syncing
           ? context.l10n.tr('列表有新数据…', en: 'List has new data…')
           : context.l10n.tr(
-              '列表有新数据，点“刷新列表”查看最新第一页',
-              en: 'New data available; tap "Refresh list" to show the latest first page',
+              '列表有新数据，点顶部刷新图标查看最新第一页',
+              en: 'New data available; tap the refresh icon to show the latest first page',
             ),
     );
   }
@@ -68,6 +68,7 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
     await FkListCache.instance.checkUpdatesNow(_identity);
     if (mounted) {
       _pagerController.requestReload();
+      FkListCache.instance.clearPendingUpdate(_identity);
     }
   }
 
@@ -148,6 +149,7 @@ class _ComicSearchScreenState extends State<ComicSearchScreen> {
                 onPickPage: _pagerController.jumpToPage,
               ),
             ),
+            FkListRefreshButton(identity: _identity, onRefresh: _refreshList),
             FkTaskManagerButton(
               onPressed: () => showFkTaskManagerDialog(
                 context,

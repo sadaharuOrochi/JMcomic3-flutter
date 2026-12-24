@@ -23,9 +23,9 @@
 | 下载目录 | 后端下载/导出/备份目录，由“下载目录”设置控制，不决定缓存位置。 | `configs/download_and_export_to.dart` |
 | 列表缓存 | 浏览/搜索/MY_TAG 的分页数据：`list_entry` 是按 `comic_id` 的成员集合，本地按 `update_at DESC, id DESC` 排序；`list_slot` 记录总数、服务端页游标与是否到末尾。 | `fk_ext/list_cache/fk_list_cache.dart` |
 | 列表接口预加载 | 只服务当前列表：从服务端页游标顺序调用 `comics` / `comic_search` 并按 id upsert；已收集行不重抓。进入新列表/详情会停止旧任务。**未到服务端末尾时持续执行**：失败页原地重试，直到列表末尾或任务被暂停/停止。 | `fk_ext/list_cache/fk_list_cache.dart` `_run` |
-| 更新检查 | 每次启动每个列表首次打开时拉第 1 页，发现新 id 或总数变化就按 id upsert 到成员表并提示「列表有新数据」；**不重排/不清空当前界面**。任务管理「检查更新」可手动强制刷新第 1 页。 | 同上 `_checkListUpdates` |
+| 更新检查 | 每次启动每个列表首次打开时拉第 1 页，发现新 id 或总数变化就按 id upsert 到成员表并提示「列表有新数据」，导航栏出现刷新图标；**不重排/不清空当前界面**。任务管理「检查更新」可手动强制刷新第 1 页。 | 同上 `_checkListUpdates` |
 | 列表图片预加载 | 只处理当前列表：扫描全部已缓存条目的缺失 3x4 封面，加上新页/更新页封面，带并发/重试/失败重试/重新扫描。 | 同上 `scanListCovers/_enqueueCovers/_pumpCovers` |
-| 任务管理 | 列表页/详情页顶栏入口：查看预加载任务（数据/图片进度、继续/暂停预加载、刷新列表）与空闲任务（收藏列表、需要/本次/失败、刷新、已激活/未激活保活、进度条）。详情「数据来源」标注接口/缓存/后台刷新/失败回退与接口耗时。列表数据预加载不再提供“重试数据预加载”，未完成会持续执行；可手动暂停，暂停后不再请求或写入文件。 | `fk_ext/tasks/fk_task_manager*.dart` |
+| 任务管理 | 列表页/详情页/收藏列表/书架顶栏入口：查看预加载任务（数据/图片进度、继续/暂停预加载、刷新列表）与空闲任务（收藏列表、需要/本次/失败、刷新、已激活/未激活保活、进度条）。详情任务把「详情数据 + 详情图片」合并成一张卡，按行列出作品/章节、图片进度、本次新增、详情接口与章节接口各自的来源+耗时、磁盘实际数量校准结果、接口耗时与任务状态。列表「数据预加载 / 图片预加载」标题行有圆形状态灯 + 连续成功/失败计数（最新一次请求成功为绿、失败为红）。详情「数据来源」标注接口/缓存/后台刷新/失败回退与接口耗时。列表数据预加载不再提供“重试数据预加载”，未完成会持续执行；可手动暂停，暂停后不再请求或写入文件。 | `fk_ext/tasks/fk_task_manager*.dart` |
 | 空闲任务 | 只预加载收藏的详情图片；没有预加载任务在执行或应用切后台时自动运行；列表只显示需要加载和本次启动后加载完成的收藏。计算/统计用设置里的「空闲任务计算并发数」并行扫描（默认 3）：DB 已标记完成（`image_total>0 && cached_images>=image_total`）的收藏在进入列表时同步确认并隐藏，其余未确认完成的收藏立即以「待统计」上屏，每本扫完再更新该行，因此计算中也能看到进度。DB 已标记完成或整章已标记完成的收藏跳过网络与逐张检查。每本的“需要数量”首次进入列表时固定；本次加载量 = 当前缓存量 − 首次进入时缓存量（含详情页等其他来源）；进度条按固定需要数量计算。「刷新」只更新当前缓存/剩余量，不改需要数量。任务管理里可切「已激活/未激活」保活：激活后立即用前台通知保活（前台也显示），没有空闲任务或全部完成时自动关闭。 | `fk_ext/images/fk_idle_backfill.dart`、`configs/idle_keep_alive.dart` |
 | 屏蔽 | 列表长按封面永久屏蔽，写入 `block_list` 表并同步 `comic.is_blocked`；列表/浏览记录/详情缓存均过滤。 | `fk_ext/local/fk_block_list.dart` |
 | 数据库（`jmcache.db`） | `<缓存主目录>/jmcache.db`：作品、章节、列表快照、收藏、浏览记录、接口缓存、图片计数、下载快照、标签、搜索历史、屏蔽与元数据。运行期唯一数据源；旧 `.bin/.json` 只读兼容。 | `fk_ext/db/` |
@@ -112,12 +112,13 @@
 | `list_cache/fk_list_policy.dart` | 常量、`FkPreloadState`（含请求开始时间/当前请求页）、`FkRequestLogEntry`。 |
 | `list_cache/fk_list_disk.dart` | `list_slot`/`list_entry`（经 `FkListDao`）读写、旧 `lists/*.bin` 兼容、`fileSize`；`_resolve` 走全局 `probeFkCacheRootCandidate`（override）/ `resolveFkCacheRoot`，失败走 `reportFkCacheRootFailure`，`resetAll` 先 `invalidateFkCacheRoot` 再逐个 `resetResolution`。 |
 | `list_cache/fk_list_store.dart` | 槽位、段合并、`readRange`、`cachedPages`、`pages`、索引持久化。 |
-| `list_cache/fk_list_cache.dart` | 唯一入口：`page/ensurePreload/retryPreload/continuePreload/invalidate/clearAll`；当前列表的更新检查、数据预加载、缺失/新增封面预加载与统计；切换列表 `startForeground/stopForeground`。 |
+| `list_cache/fk_list_cache.dart` | 唯一入口：`page/ensurePreload/retryPreload/continuePreload/invalidate/clearAll`；当前列表的更新检查、数据预加载、缺失/新增封面预加载与统计；切换列表 `startForeground/stopForeground`；`hasPendingUpdate/clearPendingUpdate`（发现更新到刷新前的导航栏刷新图标）、`dataRequestStreak/coverRequestStreak`（任务管理状态灯的连续成功/失败计数）。 |
 | `list_cache/fk_list_debug.dart` | 🐞 调试弹窗（控制/状态/数据）。 |
 | `list_cache/fk_list_debug_button.dart` | 显示当前页码 + 预加载旋转边框；列表页入口已移到顶部导航栏。 |
-| `tasks/fk_task_manager.dart` | 预加载任务协调：列表/详情互斥、详情章节图片预加载、详情数据/图片进度与失败重试；`FkDetailDataLoad` 记录 album/chapter 数据来源（接口/缓存）、接口耗时与后台刷新/失败回退状态。 |
-| `tasks/fk_task_manager_dialog.dart` | 任务管理弹窗：预加载任务进度/继续/暂停 + 空闲任务收藏列表/开始暂停/优先执行/刷新/已激活-未激活保活；「详情数据」块显示数据来源与接口耗时。 |
-| `tasks/fk_task_manager_button.dart` | 列表页/详情页顶栏任务管理图标（运行中显示圆点）。 |
+| `list_cache/fk_list_refresh_button.dart` | 导航栏刷新图标：列表有未查看的新数据时出现，点击刷新第一页后隐藏。 |
+| `tasks/fk_task_manager.dart` | 预加载任务协调：列表/详情互斥、详情章节图片预加载、详情数据/图片进度与失败重试；`FkDetailDataLoad` 记录 album/chapter 数据来源（接口/缓存）、接口耗时与后台刷新/失败回退状态；`noteDetailRecountStart/noteDetailRecountDone` 记录磁盘实际图片数量校准结果。 |
+| `tasks/fk_task_manager_dialog.dart` | 任务管理弹窗：预加载任务进度/继续/暂停 + 空闲任务收藏列表/开始暂停/优先执行/刷新/已激活-未激活保活；列表「数据预加载 / 图片预加载」与详情任务都按行列出各项指标，标题行显示状态灯与连续成功/失败计数；详情合并为一张「详情任务」卡（作品/章节、图片进度、本次新增、详情接口、章节接口、磁盘数量校准、接口耗时、任务状态）。 |
+| `tasks/fk_task_manager_button.dart` | 列表页/详情页/收藏列表/书架顶栏任务管理图标（运行中显示圆点）。 |
 | `data/fk_data_cache.dart` | 接口缓存（`api_cache` 表，分 `api_list`/`api_detail`/`api_other` 桶）、会话快照、前缀删除、统计；旧 `api_*` 文件只读懒导入。`load(..., onLoadInfo:)` 通过 `FkDataLoadInfo` 回报本次是缓存命中还是接口调用、接口耗时、是否失败回退及是否有后台刷新。 |
 | `images/fk_image_cache.dart` | A 缓存、分目录、`.nomedia`、下载镜像、失败重试；根走 `resolveFkCacheSubdirectory('data')` / `probeFkCacheRootCandidate(override)`，不再自行写 `.fk_image_probe`。 |
 | `images/fk_image_activity.dart` | 前台页图/详情图下载计数，供空闲任务判断“是否空闲”。 |
@@ -182,7 +183,7 @@ Browser/Search ComicPager
 - 主目录未授权时：不再出现 “Error, tap to retry” 卡片；分页器每秒检查一次缓存目录权限并自动重试第 1 页，恢复后自动加载。
 - 收藏列表图片数量：构建列表页时把已知总数写入 `ComicSimple.imageCount`（后备读取 `FkComicImageCounts.totalOf`）；未知时后台批量水合详情缓存。
 - 当前列表的预加载会持续执行：失败页原地重试，直到服务端末尾或任务被暂停/停止；任务管理可手动「暂停预加载」：暂停会取消在途请求，之后不再自动补页或写入数据文件。
-- 本地顺序可能因新数据/更新时间变化而改变；分页器已加载的块不受影响，只有点击「刷新列表」才重新展示最新第一页。
+- 本地顺序可能因新数据/更新时间变化而改变；分页器已加载的块不受影响，只有点击导航栏刷新图标或任务管理「刷新列表」才重新展示最新第一页。
 - 「继续预加载」从下一个未拉取的服务端页继续，不清除已有行；「刷新列表」先强制拉一次第 1 页并 upsert，再让分页器重新加载第 1 页；无确认弹窗。
 - 首页分类标签（MY_TAG 与系统分类）支持在列表区域左右滑动切换：左滑下一个、右滑上一个，到头不循环；点击标签行为不变。
 
@@ -190,7 +191,7 @@ Browser/Search ComicPager
 
 - 每个列表每启动首次打开触发一次（`FkListCache._updateChecked`）；任务管理「检查更新」强制刷新第 1 页（`checkUpdatesNow`）。
 - 自动模式：`methods.comicsFresh` / `comicSearchFresh` 取第 1 页；判断是否有本地不存在的 id，以及总数是否变化。
-- 发现新数据：按 id upsert 第 1 页（已存在的 id 更新、缺失的 id 新增），**不删除任何旧行**；发出 `updateNotice`，首页/搜索页只显示「列表有新数据，点“刷新列表”查看最新第一页」的提示，不自动重排或滚动。
+- 发现新数据：按 id upsert 第 1 页（已存在的 id 更新、缺失的 id 新增），**不删除任何旧行**；发出 `updateNotice`，首页/搜索页显示「列表有新数据，点顶部刷新图标查看最新第一页」的提示，**不自动重排或滚动**；同时该列表进入「待刷新」状态，导航栏出现刷新图标（`FkListRefreshButton`），点击即刷新列表并隐藏图标，不需要再进任务管理点「刷新列表」。
 - 总数减少或“总数未增但出现新 id”时，重置服务端页游标并从第 1 页重新顺序扫描（旧行保留，靠 id 去重），避免下架导致的位置前移造成漏项。
 - 总数增加时，保留游标并继续向后拉新页；已在本地但更新了 `update_at` 的条目会在下次被拉到时按新时间重新排序。
 - 不提供深度全量扫描（数据量过大）；未访问/未重扫到的服务端变更按最终一致性处理。
@@ -215,14 +216,15 @@ Browser/Search ComicPager
 - 后台保活（`fkIdleKeepAlive`，默认关；标题 `fkIdleKeepAliveTitle`，默认 `Testing...`）：任务管理里「已激活/未激活」按钮切换。激活后**立即**用前台服务 `IdleKeepAliveService`（`FOREGROUND_SERVICE_TYPE_DATA_SYNC` + 低优先级常驻通知）保活，因此**前台也会显示通知**；只要还有空闲任务就保持，没有空闲任务或全部完成、切到暂停、或点回「未激活」时停止服务并移除通知。激活即启动也避免了 Android 12+ 禁止后台启动前台服务的限制。修改通知标题时会在服务运行中重新下发以刷新通知文本。
 - 省电模式（Battery Saver）会禁止未列入电池白名单的应用后台联网：此时后台请求会以“error sending request”整批失败。设置页「后台运行 → 忽略电池优化」跳系统白名单授权；未授权且省电模式开启时，空闲任务不发起请求、只显示等待原因，不会把失败计入统计。
 - 空闲任务计算时，数据库已标记完成（`image_total > 0 && cached_images >= image_total`）的收藏在进入列表时同步确认并**直接排除**，不拉 album/chapter、不逐张 lookup；未完成/未知的收藏先上屏（待统计）再完整扫描，扫描进度可见。扫描前会先用详情接口缓存（不发请求）尝试补全 `image_total`，并且只写完整统计（章节有加载失败时不落库，避免把部分和当成总数）。章节若已满足 `comic_chapter.cached_images >= image_total`，整章跳过章节请求与逐张检查。逐张检查用同步 `lookupSync`（不再逐张 await），每 100 张让出一次事件循环。并发数取设置「空闲任务计算并发数」（默认 3），每本扫完立即上屏（计算中也能看到已完成的行）。首次成功扫描/进入列表时记录 `initialCached` 并冻结 `required = total - initialCached`；后续「刷新」只重算 current cached 与 `loaded = current - initialCached`（含详情页和其他方式加载），不修改 `required`。进入详情页时执行一次 `recountComic`，若 `cached < total` 则调用 `recheckComic` 清空基线并把收藏放回空闲队列。章节集合固定包含 `album.id` + `series[].id`；已下载漫画会读 `dlImageByChapterId` 的本地路径，优先从本地文件镜像到 A。常驻模式下如果前台详情/阅读器正在下载图片，会短暂让出请求。
-- 详情任务的数据来源会显示在任务管理「详情数据」块（`FkDetailPreloadStats.albumLoad/chapterLoad`，由 `FkTaskManager.noteDetailDataLoad` 写入）：分别标注「详情 / 章节」是调用了接口（附接口耗时）、读取缓存、缓存后台刷新中，还是接口失败后回退缓存。「详情任务耗时」只统计 album/chapter 接口的真实请求耗时，缓存命中记为 0ms，不再使用进入页面的停留时间；`FkDataLoadInfo` 由 `FkDataCache.load(..., onLoadInfo:)` 产生，`methods.album/chapter` 透传。
+- 详情任务的数据来源会显示在任务管理「详情任务」卡（`FkDetailPreloadStats.albumLoad/chapterLoad`，由 `FkTaskManager.noteDetailDataLoad` 写入），该卡把详情数据和详情图片合并、逐行列出：作品、章节、图片进度（已缓存/总数/剩余）、本次新增与失败、「详情接口」「章节接口」分别是调用了接口（附接口耗时）、读取缓存、缓存后台刷新中，还是接口失败后回退缓存；「数量校准」在详情任务停止后由详情页测量磁盘实际张数（`FkTaskManager.noteDetailRecountStart/noteDetailRecountDone`）并与界面计数对比；另有接口耗时合计与任务状态。「详情任务耗时」只统计 album/chapter 接口的真实请求耗时，缓存命中记为 0ms，不再使用进入页面的停留时间；`FkDataLoadInfo` 由 `FkDataCache.load(..., onLoadInfo:)` 产生，`methods.album/chapter` 透传。
+- 列表「数据预加载 / 图片预加载」标题行带圆形状态灯与计数：最新一次请求成功为绿、失败为红，数字为当前连续成功或连续失败次数（`FkListCache.dataRequestStreak/coverRequestStreak`，页面请求与封面请求分别统计）。
 - 详情页图片预加载完成后若仍有失败图片，会自动每隔约 5 秒重新预加载，直到本章图片全部缓存；任务管理不再显示“重试失败图片”按钮。
-- 列表页/详情页顶栏任务管理图标：运行中显示小圆点；列表页调试按钮也移到顶栏，尺寸与其他图标一致。
+- 列表页/详情页/收藏列表/书架（个人中心）顶栏任务管理图标：运行中显示小圆点；列表页调试按钮也移到顶栏，尺寸与其他图标一致。
 - 任务管理·列表页：
-  - 数据预加载：进度条（已处理页/目标页，红色为失败页），按钮顺序「检查更新 / 继续预加载 / 暂停预加载 / 刷新列表」；「检查更新」强制拉一次第 1 页并按 id upsert（不删旧行、不自动重排界面）；「刷新列表」在检查后重新加载第 1 页。未完成会持续执行，不再提供“重试数据预加载”。
-  - 收藏列表顶栏也提供任务管理图标（无列表预加载身份时展示空闲任务）。
+  - 数据预加载：标题行状态灯 + 连续成功/失败计数；进度条（已处理页/目标页，红色为失败页），按钮顺序「检查更新 / 继续预加载 / 暂停预加载 / 刷新列表」；「检查更新」强制拉一次第 1 页并按 id upsert（不删旧行、不自动重排界面）；「刷新列表」在检查后重新加载第 1 页。未完成会持续执行，不再提供“重试数据预加载”。
+  - 收藏列表、书架顶栏也提供任务管理图标（无列表预加载身份时展示空闲任务）。
   - 书架（个人中心）顶栏已移除发电/Pro 图标；游客模式/登录区保留。
-  - 图片预加载：进度条（分母是**本次需要加载的图片数** = 已完成+失败+待处理+进行中），按钮「失败重试 / 重新加载」（重新加载即重新扫描缺失）。
+  - 图片预加载：标题行状态灯 + 连续成功/失败计数；进度条（分母是**本次需要加载的图片数** = 已完成+失败+待处理+进行中），按钮「失败重试 / 重新加载」（重新加载即重新扫描缺失）。
 - 任务管理·空闲任务：只列出需要加载、正在扫描/加载或本次启动后完成加载的收藏；启动前已完整缓存的收藏不显示，计算中未确认完成的收藏立即以「待统计」上屏。切换自动/常驻/暂停时不会改变筛选规则；每行显示进度与状态，正在执行的行以及空闲任务整体运行/计算期间都不显示「开始」按钮。顶部按钮顺序「自动/常驻/暂停 · 刷新 · 已激活/未激活」：「刷新」重测缓存数量（不改需要数量）；「已激活」立即起前台保活通知，任务为空或全部完成时自动关。未加入电池白名单时，空闲任务区显示红色提示（省电模式下后台无法联网），可直接跳系统授权。
 
 - “已加载 x/y 页 · 已加载 x/y 项”右侧有展开/收起按钮，状态持久化 `fkPagerStatusExpanded`，所有流式列表生效。
@@ -256,7 +258,7 @@ Browser/Search ComicPager
   - 章节走 `methods.chapter`（cache-first）；命中缓存不发请求。章节到货即 `updateDetailChapter`，网格用 `JMPageImage(cacheOnly: true)` 读 A/本地文件。
   - `download_album_by_id`、`FkLocalFavorites.init/updateComic`、`FkViewLog.recordAlbum`、`album_listing_date` 都在后台 `_afterAlbumResolved` 执行；失败只记日志，不阻塞网格。
   - 已下载漫画：先用 `FkDownloadCache.read()` 本地快照置 `_isDownloaded`，章节优先 `dlImageByChapterId` 的本地路径；稍后用下载接口校正状态，本地路径变化在后台增量合并（`_mergeDownloadLocals`），不重置已显示的网格。
-  - 数据来源可视化：任务管理「详情数据」分别显示详情/章节是「接口 Xms」「缓存」「缓存（后台接口刷新中）」还是「接口失败，已回退缓存」；缓存命中不计接口耗时。
+  - 数据来源可视化：任务管理「详情任务」卡逐行显示作品/章节、图片进度、本次新增、详情接口与章节接口的来源（接口 Xms / 缓存 / 缓存后台接口刷新中 / 接口失败已回退缓存）、磁盘实际数量校准结果、接口耗时合计与任务状态；缓存命中不计接口耗时。
 - 顶部：已下载隐藏下载图标；收藏红色高亮。
 - 标签全部展开；简介 3 行 + 展开。
 - 无评论/推荐 Tab；移除旧章节列表块。
@@ -266,8 +268,8 @@ Browser/Search ComicPager
 - **详情页图片只能由预加载任务下载**：`JMPageImage(cacheOnly: true)` 与查看器只查 cache A / 本地下载文件；缺失时显示“等待预加载”占位，任务进度变化后自动重试查缓存。禁止网格/查看器自行请求图片接口。
 - 进入详情由 `FkTaskManager.enterDetailTask` 接管；章节数据到货后调用 `updateDetailChapter`，先统计已缓存，再串行下载剩余图片并写入 A `data/detail/<章节id>/<sha>.jmc`。切章/离开详情会取消旧任务。
 - 底部：图片大小切换（大1 / 中图每行数 / 小图每行数）、开始/继续阅读。详情预加载进度移到顶栏，统一显示“已缓存数量/总数量”；失败图片由任务管理器自动重新预加载直到加载完成，因此顶栏和任务管理都不显示重试按钮。
-- 顶栏任务管理图标可查看详情数据/图片进度；详情数据块标注数据来源（接口/缓存/后台刷新/失败回退）与接口耗时；失败图片自动重新预加载，不再提供手动重试按钮。
-- 详情页数据缓存额外记录“已预加载图片数量”：`comic_chapter.cached_images` 保存每章已缓存张数、`comic.cached_images` 为汇总，详情章节加载完成/预加载结束后自动按磁盘实际文件重算；顶栏「刷新预加载数量」按钮（`Icons.cached`）可重新测量本漫画全部章节并提示总数。
+- 顶栏任务管理图标可查看详情任务（数据来源、接口耗时、图片进度、磁盘数量校准）；详情页顶部不再有「刷新预加载数量」按钮，数量校准在每次详情图片预加载停止后自动测量并写入 `comic_chapter`/`comic` 计数。
+- 详情页数据缓存额外记录“已预加载图片数量”：`comic_chapter.cached_images` 保存每章已缓存张数、`comic.cached_images` 为汇总，详情章节加载完成/预加载结束后自动按磁盘实际文件重算；测量结果同步到任务管理「详情任务 → 数量校准」行（磁盘实际 vs 界面计数、时间）。
 - 收藏按钮不再等待 album 接口：本地 guest 收藏可直接用 `simple`/最小 payload 写入，album 返回后再补全元数据。
 - 阅读器批量预加载也使用章节 id（与详情页一致），避免写入错误的 A 缓存键；阅读器不受详情页“禁止自动下载”限制。
 
@@ -344,7 +346,7 @@ Browser/Search ComicPager
 - 控制：缓存页方框跳页；底部只保留「清除缓存」。页码方框中只要该页有已收藏作品就整格红色高亮。“继续预加载 / 刷新列表”已迁移到任务管理弹窗。
 - 状态：列表信息、段、预加载、当前列表图片（缺失/已缓存/本次新增/失败/进行中/待处理 + 重试/重新扫描）、空闲任务（收藏完成数、本次图片、失败、耗时、等待原因）、存储、最近请求。
 - 数据：接口缓存概况（无清空按钮）。
-- 任务管理弹窗：预加载任务（列表数据/图片或详情数据/图片的进度；列表支持继续/暂停/刷新；详情「数据来源」标注接口/缓存/后台刷新/失败回退与接口耗时）与空闲任务（收藏列表、需要/本次/失败、绿/红进度条、开始/暂停、刷新、已激活/未激活保活、点击文字进详情）。
+- 任务管理弹窗：预加载任务（列表数据/图片或详情任务的按行进度；列表支持继续/暂停/刷新，标题行带状态灯与连续成功/失败计数；详情把数据与图片合并成一张卡，逐行标注数据来源接口/缓存/后台刷新/失败回退、接口耗时与磁盘数量校准）与空闲任务（收藏列表、需要/本次/失败、绿/红进度条、开始/暂停、刷新、已激活/未激活保活、点击文字进详情）。
 - 调试弹窗开关（书架·设置「缓存目录异常调试弹窗」）：开 = 缓存目录错误用可复制诊断弹窗（路径 / 代码定位 / 错误明细 / 堆栈）；关（默认）= 顶层 toast。
 
 ---
