@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:jmcomic3/basic/image_files.dart';
@@ -77,6 +78,41 @@ class FkIdleFavoriteStats {
   }
 }
 
+/// Download counters of one idle round.
+///
+/// A round covers every pending favorite at the time it starts and ends when
+/// all of them are done. Work that appears afterwards starts a new round.
+class FkIdleRoundStats {
+  const FkIdleRoundStats({
+    required this.number,
+    required this.images,
+    required this.bytes,
+    required this.elapsed,
+    required this.done,
+  });
+
+  /// 1-based round number within this launch.
+  final int number;
+
+  /// Images written into cache A by this round.
+  final int images;
+
+  /// Bytes written into cache A by this round.
+  final int bytes;
+
+  /// Time from the round start until it finished (or until now).
+  final Duration elapsed;
+  final bool done;
+
+  double get bytesPerSecond {
+    final milliseconds = elapsed.inMilliseconds;
+    if (milliseconds <= 0) {
+      return 0;
+    }
+    return bytes * 1000 / milliseconds;
+  }
+}
+
 class FkIdleBackfillStats {
   const FkIdleBackfillStats({
     required this.running,
@@ -96,6 +132,7 @@ class FkIdleBackfillStats {
     required this.priorityComicId,
     required this.mode,
     required this.computing,
+    required this.rounds,
   });
 
   final bool running;
@@ -119,6 +156,10 @@ class FkIdleBackfillStats {
   /// confirmed as complete from the database are shown immediately with their
   /// pending state so the scan progress is visible.
   final bool computing;
+
+  /// Idle download rounds of this launch, oldest first. The last entry can be
+  /// the round that is still running.
+  final List<FkIdleRoundStats> rounds;
 
   String get stateLabel {
     if (mode == FkIdleMode.paused) {
@@ -161,6 +202,11 @@ class FkIdleBackfill with WidgetsBindingObserver {
 
   final List<_IdleFavorite> _rows = <_IdleFavorite>[];
 
+  /// Finished rounds of this launch; the running round is kept separately so a
+  /// round that downloads nothing can be dropped without leaving a gap.
+  final List<_IdleRound> _rounds = <_IdleRound>[];
+  _IdleRound? _currentRound;
+
   Timer? _timer;
   bool _attached = false;
   bool _running = false;
@@ -199,6 +245,8 @@ class FkIdleBackfill with WidgetsBindingObserver {
       for (final row in _rows)
         if (row.shouldShow) row,
     ];
+    final rounds = <_IdleRound>[..._rounds, ?_currentRound];
+    final currentElapsed = rounds.isEmpty ? Duration.zero : rounds.last.elapsed;
     return FkIdleBackfillStats(
       running: _running,
       pausedByUser: _mode == FkIdleMode.paused,
@@ -216,15 +264,14 @@ class FkIdleBackfill with WidgetsBindingObserver {
         0,
         (sum, row) => sum + row.failed,
       ),
-      elapsed: _startedAt == null
-          ? Duration.zero
-          : DateTime.now().difference(_startedAt!),
+      elapsed: currentElapsed,
       note: _done && _doneAt != null ? _summary : '',
       favorites: [for (final row in visibleRows) row.snapshot()],
       startedAt: _startedAt,
       priorityComicId: _priorityId,
       mode: _mode,
       computing: _computing,
+      rounds: [for (final round in rounds) round.snapshot()],
     );
   }
 
@@ -341,6 +388,8 @@ class FkIdleBackfill with WidgetsBindingObserver {
       _computing = false;
       _waiting = false;
       _waitReason = '';
+      // Do not let a long manual pause inflate this round's elapsed time.
+      _currentRound?.pause();
       _bump();
       return;
     }
@@ -767,6 +816,8 @@ class FkIdleBackfill with WidgetsBindingObserver {
     }
     _running = true;
     _startedAt ??= DateTime.now();
+    _beginRound();
+    _currentRound?.resume();
     _bump();
     unawaited(_run());
   }
@@ -906,6 +957,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
         if (pending.isEmpty) {
           _done = true;
           _doneAt = DateTime.now();
+          _finishRound();
           _forceRun = false;
           _priorityId = null;
           _bump();
@@ -1249,7 +1301,13 @@ class FkIdleBackfill with WidgetsBindingObserver {
           }
           if (!FkImageCache.instance.isCachePath(path)) {
             if (await FkImageCache.instance.lookup(key) == null) {
-              await FkImageCache.instance.storeFromPath(key, path);
+              final storedPath = await FkImageCache.instance.storeFromPath(
+                key,
+                path,
+              );
+              if (storedPath != null) {
+                _noteRoundImage(storedPath);
+              }
             }
           }
           row.missing.remove(page);
@@ -1298,6 +1356,46 @@ class FkIdleBackfill with WidgetsBindingObserver {
     return resolvePageImagePath(page.chapterId, page.name);
   }
 
+  /// Opens the download-statistics round that the next run will fill.
+  void _beginRound() {
+    if (_currentRound != null) {
+      return;
+    }
+    _currentRound = _IdleRound(_rounds.length + 1);
+  }
+
+  /// Closes the running round once every pending favorite is done.
+  void _finishRound() {
+    final round = _currentRound;
+    if (round == null) {
+      return;
+    }
+    round.finishedAt = DateTime.now();
+    _currentRound = null;
+    // A pass that wrote nothing (for example every row turned out to be cached
+    // already) is not interesting and must not shift the numbering.
+    if (round.images > 0 || round.bytes > 0) {
+      _rounds.add(round);
+    }
+  }
+
+  /// Records one image that this round actually wrote into cache A, using the
+  /// size of the stored file as the transferred byte count.
+  void _noteRoundImage(String cachePath) {
+    final round = _currentRound;
+    if (round == null) {
+      return;
+    }
+    var bytes = 0;
+    try {
+      bytes = File(cachePath).lengthSync();
+    } catch (error) {
+      debugPrient('idle round image size failed: $error');
+    }
+    round.images++;
+    round.bytes += bytes;
+  }
+
   void _bump() {
     revision.value = revision.value + 1;
     // Only keeps the already running notification in sync; when the toggle is
@@ -1306,6 +1404,49 @@ class FkIdleBackfill with WidgetsBindingObserver {
       _syncKeepAlive();
     }
   }
+}
+
+/// One full idle pass. Numbers are only kept for rounds that wrote at least
+/// one image into cache A.
+class _IdleRound {
+  _IdleRound(this.number);
+
+  final int number;
+  final DateTime startedAt = DateTime.now();
+  DateTime? finishedAt;
+  DateTime? _pausedAt;
+  Duration _pausedTotal = Duration.zero;
+  int images = 0;
+  int bytes = 0;
+
+  /// Freezes the elapsed time while the idle task is paused by the user.
+  void pause() {
+    if (_pausedAt == null && finishedAt == null) {
+      _pausedAt = DateTime.now();
+    }
+  }
+
+  void resume() {
+    final pausedAt = _pausedAt;
+    if (pausedAt != null) {
+      _pausedTotal += DateTime.now().difference(pausedAt);
+      _pausedAt = null;
+    }
+  }
+
+  Duration get elapsed {
+    final end = finishedAt ?? _pausedAt ?? DateTime.now();
+    final duration = end.difference(startedAt) - _pausedTotal;
+    return duration.isNegative ? Duration.zero : duration;
+  }
+
+  FkIdleRoundStats snapshot() => FkIdleRoundStats(
+    number: number,
+    images: images,
+    bytes: bytes,
+    elapsed: elapsed,
+    done: finishedAt != null,
+  );
 }
 
 class _IdleFavorite {

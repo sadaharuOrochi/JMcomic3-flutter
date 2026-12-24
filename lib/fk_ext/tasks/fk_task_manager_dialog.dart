@@ -837,14 +837,20 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           ),
           style: theme.textTheme.bodySmall,
         ),
-        if (stats.running || stats.imagesLoaded > 0 || stats.startedAt != null)
+        if (stats.rounds.isNotEmpty) ...[
+          const SizedBox(height: 4),
           Text(
-            context.l10n.tr(
-              '耗时 ${_formatElapsed(stats.elapsed)}',
-              en: 'Elapsed ${_formatElapsed(stats.elapsed)}',
+            context.l10n.tr('本次启动空闲任务下载：', en: 'Idle downloads this launch:'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
-            style: theme.textTheme.bodySmall,
           ),
+          for (final round in stats.rounds)
+            Text(
+              _idleRoundLine(context, round),
+              style: theme.textTheme.bodySmall,
+            ),
+        ],
         if (stats.waiting && stats.waitReason.isNotEmpty) ...[
           const SizedBox(height: 6),
           Row(
@@ -1244,6 +1250,40 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
       return '${(milliseconds / 1000).toStringAsFixed(1)}s';
     }
     return _formatElapsed(duration);
+  }
+
+  String _idleRoundLine(BuildContext context, FkIdleRoundStats round) {
+    final state = round.done
+        ? context.l10n.tr('已完成', en: 'done')
+        : context.l10n.tr('进行中', en: 'running');
+    final images = context.l10n.tr('图片', en: 'images');
+    final average = context.l10n.tr('平均', en: 'avg');
+    return context.l10n.tr(
+      '第 ${round.number} 轮 · $state · $images ${round.images} 张 · ${_formatBytes(round.bytes)} · $average ${_formatSpeed(round.bytesPerSecond)} · 耗时 ${_formatElapsed(round.elapsed)}',
+      en: 'Round ${round.number} · $state · $images ${round.images} · ${_formatBytes(round.bytes)} · $average ${_formatSpeed(round.bytesPerSecond)} · elapsed ${_formatElapsed(round.elapsed)}',
+    );
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) {
+      return '$bytes B';
+    }
+    final kb = bytes / 1024;
+    if (kb < 1024) {
+      return '${kb.toStringAsFixed(1)} KB';
+    }
+    final mb = kb / 1024;
+    if (mb < 1024) {
+      return '${mb.toStringAsFixed(1)} MB';
+    }
+    return '${(mb / 1024).toStringAsFixed(2)} GB';
+  }
+
+  String _formatSpeed(double bytesPerSecond) {
+    if (!bytesPerSecond.isFinite || bytesPerSecond <= 0) {
+      return '0 B/s';
+    }
+    return '${_formatBytes(bytesPerSecond.round())}/s';
   }
 
   String _formatElapsed(Duration duration) {
