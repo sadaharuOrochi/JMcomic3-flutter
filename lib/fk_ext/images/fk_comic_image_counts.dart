@@ -75,7 +75,14 @@ class FkComicImageCounts {
 
   /// Tries to learn the total from the cached detail payloads. Safe to call
   /// from a widget build: it is throttled per comic and never issues requests.
-  Future<void> hydrateFromDetailCache(int comicId) async {
+  ///
+  /// With [requireComplete] the value is only stored when every expected
+  /// chapter payload was available, so an incomplete sum can never be mistaken
+  /// for the real total by the idle task's "already complete" shortcut.
+  Future<void> hydrateFromDetailCache(
+    int comicId, {
+    bool requireComplete = false,
+  }) async {
     if (comicId <= 0 || _hydrating.contains(comicId)) {
       return;
     }
@@ -89,9 +96,9 @@ class FkComicImageCounts {
     _lastAttempt[comicId] = DateTime.now();
     _hydrating.add(comicId);
     try {
-      final total = await _detailCachedTotal(comicId);
-      if (total > 0) {
-        remember(comicId, total);
+      final result = await _detailCachedTotal(comicId);
+      if (result.total > 0 && (!requireComplete || result.complete)) {
+        remember(comicId, result.total);
       }
     } catch (error) {
       debugPrient('image count hydrate failed for $comicId: $error');
@@ -105,10 +112,10 @@ class FkComicImageCounts {
   /// The detail page caches the album under `album|<id>|<ignoreViewLog>|false`
   /// (it omits the listing date), while other callers use `|true`. Every known
   /// key shape is tried so a visited favorite can still report its count.
-  Future<int> _detailCachedTotal(int comicId) async {
+  Future<_DetailTotal> _detailCachedTotal(int comicId) async {
     final rawAlbum = await _cachedAlbum(comicId);
     if (rawAlbum == null || rawAlbum.trim().isEmpty) {
-      return 0;
+      return const _DetailTotal(0, false);
     }
     final album = decodeEntityResponse(
       rawAlbum,
@@ -117,15 +124,21 @@ class FkComicImageCounts {
     );
     if (album.series.isEmpty) {
       if (album.images.isNotEmpty) {
-        return album.images.length;
+        return _DetailTotal(album.images.length, true);
       }
-      return _chapterImages(album.initialReadableChapterId);
+      final total = await _chapterImages(album.initialReadableChapterId);
+      return _DetailTotal(total, total > 0);
     }
     var total = 0;
+    var complete = true;
     for (final series in album.series) {
-      total += await _chapterImages(series.id);
+      final count = await _chapterImages(series.id);
+      if (count <= 0) {
+        complete = false;
+      }
+      total += count;
     }
-    return total;
+    return _DetailTotal(total, complete && total > 0);
   }
 
   Future<String?> _cachedAlbum(int comicId) async {
@@ -158,4 +171,13 @@ class FkComicImageCounts {
     );
     return chapter.images.length;
   }
+}
+
+class _DetailTotal {
+  const _DetailTotal(this.total, this.complete);
+
+  final int total;
+
+  /// True when every expected chapter payload was available.
+  final bool complete;
 }

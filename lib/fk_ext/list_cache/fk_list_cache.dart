@@ -257,8 +257,7 @@ class FkListCache {
         return;
       }
       final entries = slot.flatEntries();
-      final limit = entries.length > 3000 ? 3000 : entries.length;
-      for (var index = 0; index < limit; index++) {
+      for (var index = 0; index < entries.length; index++) {
         if (_disposed ||
             _foregroundListKey != key ||
             _coverScanTokens[key] != token) {
@@ -748,10 +747,6 @@ class FkListCache {
     // Only the foreground list may grow the queue; a stale page run from a
     // list the user already left must not compete with the new preload task.
     if (_foregroundListKey != null && _foregroundListKey != owner) {
-      return false;
-    }
-    // Keep the backlog bounded; the scan/next page run can enqueue again.
-    if (_coverQueue.length > 1200) {
       return false;
     }
     _coverQueued.add(comicId);

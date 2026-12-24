@@ -95,6 +95,13 @@ class _BrowserScreenState extends State<BrowserScreen>
   final ComicPagerController _pagerController = ComicPagerController();
   ModalRoute<void>? _route;
 
+  /// Selection callback and bounds of the category tabs, refreshed on every
+  /// build of the category bar. Horizontal swipes on the list use them to move
+  /// to the previous/next tab in both compact and wide layouts.
+  void Function(int)? _selectCategoryIndex;
+  int _categoryTabCount = 0;
+  int _selectedCategoryIndex = 0;
+
   Future<CategoriesResponse> _categories() async {
     final rsp = await methods.categories();
     blockStore = rsp.blocks;
@@ -328,18 +335,22 @@ class _BrowserScreenState extends State<BrowserScreen>
                             children: [
                               _buildCategoryFilters(context, categories),
                               Expanded(
-                                child: ComicPager(
-                                  key: Key("$_slug|${_myTag ?? ''}"),
-                                  controller: _pagerController,
-                                  identity: _identity,
-                                  longPressMenuItems: [
-                                    ComicLongPressMenuItem(
-                                      context.l10n.tr('屏蔽', en: 'Block'),
-                                      (comic) => _blockComic(context, comic),
-                                    ),
-                                  ],
-                                  onPage: (int page) => FkListCache.instance
-                                      .page(_identity, page),
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragEnd: _onListSwipe,
+                                  child: ComicPager(
+                                    key: Key("$_slug|${_myTag ?? ''}"),
+                                    controller: _pagerController,
+                                    identity: _identity,
+                                    longPressMenuItems: [
+                                      ComicLongPressMenuItem(
+                                        context.l10n.tr('屏蔽', en: 'Block'),
+                                        (comic) => _blockComic(context, comic),
+                                      ),
+                                    ],
+                                    onPage: (int page) => FkListCache.instance
+                                        .page(_identity, page),
+                                  ),
                                 ),
                               ),
                             ],
@@ -353,6 +364,24 @@ class _BrowserScreenState extends State<BrowserScreen>
         ),
       ),
     );
+  }
+
+  /// Horizontal swipe on the list: move to the previous/next category tab.
+  void _onListSwipe(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity.abs() < 180) {
+      return;
+    }
+    final select = _selectCategoryIndex;
+    if (select == null || _categoryTabCount <= 1) {
+      return;
+    }
+    final next = (_selectedCategoryIndex + (velocity < 0 ? 1 : -1))
+        .clamp(0, _categoryTabCount - 1);
+    if (next == _selectedCategoryIndex) {
+      return;
+    }
+    select(next);
   }
 
   Future<void> _openSearch() async {
@@ -483,6 +512,11 @@ class _BrowserScreenState extends State<BrowserScreen>
         _slug = categories[categoryIndex].slug;
       });
     }
+
+    // Keep the list-swipe target in sync with what is actually displayed.
+    _selectCategoryIndex = select;
+    _categoryTabCount = labels.length;
+    _selectedCategoryIndex = selectedIndex < 0 ? 0 : selectedIndex;
 
     if (MediaQuery.sizeOf(context).width < 840) {
       // Compact phone bar: horizontal tabs, MY_TAG entries first.

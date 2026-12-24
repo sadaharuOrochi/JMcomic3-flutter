@@ -9,8 +9,10 @@ import 'package:jmcomic3/basic/navigator.dart';
 import 'package:jmcomic3/configs/detail_image_columns.dart';
 import 'package:jmcomic3/configs/ignore_view_log.dart';
 import 'package:jmcomic3/configs/login.dart';
+import 'package:jmcomic3/fk_ext/data/fk_data_cache.dart';
 import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
 import 'package:jmcomic3/fk_ext/images/fk_image_cache_index.dart';
+import 'package:jmcomic3/fk_ext/local/fk_download_cache.dart';
 import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/fk_ext/local/fk_view_log.dart';
 import 'package:jmcomic3/fk_ext/tasks/fk_task_manager.dart';
@@ -96,62 +98,197 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
   late Future<AlbumResponse> _albumFuture = _loadAlbum();
   Future<int?>? _listingDateFuture;
   int _albumGeneration = 0;
+  int _sideEffectsGeneration = 0;
+  AlbumResponse? _displayedAlbum;
+  ChapterResponse? _appliedChapter;
+  int _pendingChapterId = 0;
   late Future<ViewLog?> _viewFuture = methods.findViewLog(widget.comicId);
 
   Future<AlbumResponse> _loadAlbum({bool forceRefresh = false}) async {
     final generation = ++_albumGeneration;
     final comicId = widget.comicId;
-    final album = await methods.album(
-      comicId,
-      ignoreViewLog: currentIgnoreVewLog(),
-      includeListingDate: false,
-      forceRefresh: forceRefresh,
-    );
+    final ignoreViewLog = currentIgnoreVewLog();
+    AlbumResponse? cached;
+    if (!forceRefresh) {
+      // Idle preloads store the album payload with the default flags, which
+      // uses a different cache key than this page. Read any variant first so
+      // already preloaded chapter images can render before the interface.
+      cached = await methods.cachedAlbumOnly(comicId);
+      if (cached != null &&
+          mounted &&
+          widget.comicId == comicId &&
+          generation == _albumGeneration) {
+        FkTaskManager.instance.noteDetailDataLoad(
+          stage: FkDetailDataStage.album,
+          info: const FkDataLoadInfo(source: FkDataLoadSource.cache),
+        );
+        setState(() => _applyAlbum(cached!));
+        _scheduleAlbumSideEffects(cached, generation, comicId);
+      }
+    }
+    FkDataLoadInfo? loadInfo;
+    AlbumResponse album;
+    try {
+      album = await methods.album(
+        comicId,
+        ignoreViewLog: ignoreViewLog,
+        includeListingDate: false,
+        forceRefresh: forceRefresh,
+        onLoadInfo: (info) => loadInfo = info,
+      );
+    } catch (error) {
+      // A cached album (possibly from the idle task) keeps the page usable
+      // when this key's interface request fails.
+      final displayed = _displayedAlbum ?? cached;
+      if (displayed == null) {
+        rethrow;
+      }
+      if (mounted &&
+          widget.comicId == comicId &&
+          generation == _albumGeneration) {
+        if (loadInfo != null) {
+          FkTaskManager.instance.noteDetailDataLoad(
+            stage: FkDetailDataStage.album,
+            info: loadInfo!,
+          );
+        }
+        _scheduleAlbumSideEffects(displayed, generation, comicId);
+      }
+      return displayed;
+    }
     if (mounted &&
         widget.comicId == comicId &&
         generation == _albumGeneration) {
-      // The favorite flag is local: the backend snapshot may be stale.
+      if (loadInfo != null) {
+        FkTaskManager.instance.noteDetailDataLoad(
+          stage: FkDetailDataStage.album,
+          info: loadInfo!,
+        );
+      }
+      final viewLogAlreadyStarted = _sideEffectsGeneration == generation;
+      setState(() => _applyAlbum(album));
+      if (viewLogAlreadyStarted) {
+        // The cached preview already became a history entry; refresh its
+        // metadata now that the interface snapshot arrived.
+        unawaited(_refreshViewLogMetadata(album));
+      }
+      _scheduleAlbumSideEffects(album, generation, comicId);
+    }
+    return album;
+  }
+
+  Future<void> _refreshViewLogMetadata(AlbumResponse album) async {
+    try {
+      await FkViewLog.instance.recordAlbum(album);
+      if (!mounted || widget.comicId != album.id) {
+        return;
+      }
+      final view = FkViewLog.instance.find(album.id);
+      setState(() => _viewFuture = Future<ViewLog?>.value(view));
+    } catch (error) {
+      debugPrient('detail view log ${album.id} failed: $error');
+    }
+  }
+
+  /// Makes [album] the visible snapshot and starts loading its chapter with
+  /// the cache-first path. Nothing here waits for a network interface.
+  void _applyAlbum(AlbumResponse album) {
+    _displayedAlbum = album;
+    // Remember which chapters belong to this comic so the cache list can
+    // attribute chapter page folders to it.
+    FkImageCacheIndex.instance.registerComic(
+      id: album.id,
+      name: album.name,
+      chapters: [album.id, for (final series in album.series) series.id],
+    );
+    FkTaskManager.instance.updateDetailComicName(album.name);
+    final keepChapter =
+        _selectedChapterId > 0 &&
+        album.series.any((series) => series.id == _selectedChapterId);
+    final chapterId = keepChapter
+        ? _selectedChapterId
+        : album.initialReadableChapterId;
+    _selectedChapterId = chapterId;
+    if (_appliedChapter?.id != chapterId && _pendingChapterId != chapterId) {
+      _startChapterLoad(album, chapterId);
+    }
+    // An uncached API publication date must not delay reading controls.
+    if (album.addtime != null) {
+      _listingDateFuture = null;
+    } else {
+      _listingDateFuture ??= methods
+          .albumListingDate(album.id, name: album.name)
+          .onError((error, stack) => null);
+    }
+  }
+
+  void _scheduleAlbumSideEffects(
+    AlbumResponse album,
+    int generation,
+    int comicId,
+  ) {
+    if (_sideEffectsGeneration == generation) {
+      return;
+    }
+    _sideEffectsGeneration = generation;
+    unawaited(_afterAlbumResolved(album, generation, comicId));
+  }
+
+  /// Local-only follow-up work: favorite metadata, history, download status.
+  /// None of it may hold up the album frame or the cached chapter images.
+  Future<void> _afterAlbumResolved(
+    AlbumResponse album,
+    int generation,
+    int comicId,
+  ) async {
+    bool current() =>
+        mounted && widget.comicId == comicId && generation == _albumGeneration;
+    // The favorite flag is local: the backend snapshot may be stale.
+    try {
       await FkLocalFavorites.instance.init();
-      _favorite = FkLocalFavorites.instance.isFavorite(comicId);
-      album.isFavorite = _favorite;
-      if (_favorite) {
+      final favorite = FkLocalFavorites.instance.isFavorite(comicId);
+      if (current()) {
+        setState(() {
+          _favorite = favorite;
+          album.isFavorite = favorite;
+        });
+      }
+      if (favorite) {
         // Refresh the local entry with the album's real metadata (a favorite
         // added before the album API resolved may only have the comic id).
         await FkLocalFavorites.instance.updateComic(_favoriteEntry(album));
       }
-      // Remember which chapters belong to this comic so the cache list can
-      // attribute chapter page folders to it.
-      FkImageCacheIndex.instance.registerComic(
-        id: album.id,
-        name: album.name,
-        chapters: [album.id, for (final series in album.series) series.id],
-      );
-      // The idle task trusts the database's "complete" marker to skip already
-      // finished favorites. Verify that marker when this detail is opened: if
-      // the measured cache no longer matches the recorded total, put the comic
-      // back into the idle queue instead of leaving it skipped forever.
-      unawaited(_verifyPreloadedCount(album.id));
-      FkTaskManager.instance.updateDetailComicName(album.name);
-      // Opening the detail page is itself a history entry; refresh the
-      // continue-reading target from the local record.
-      await FkViewLog.instance.recordAlbum(album);
-      _viewFuture = Future<ViewLog?>.value(FkViewLog.instance.find(comicId));
-      try {
-        final download = await methods.downloadAlbumById(comicId);
-        _isDownloaded = download?.isDownloaded ?? false;
-      } catch (_) {
-        _isDownloaded = false;
-      }
-      _selectedChapterId = album.initialReadableChapterId;
-      _chapterFuture = _loadDetailChapter(album, _selectedChapterId);
-      // An uncached API publication date must not delay reading controls.
-      _listingDateFuture = album.addtime != null
-          ? null
-          : methods
-                .albumListingDate(comicId, name: album.name)
-                .onError((error, stack) => null);
+    } catch (error) {
+      debugPrient('detail favorites $comicId failed: $error');
     }
-    return album;
+    // The idle task trusts the database's "complete" marker to skip already
+    // finished favorites. Verify that marker when this detail is opened: if
+    // the measured cache no longer matches the recorded total, put the comic
+    // back into the idle queue instead of leaving it skipped forever.
+    unawaited(_verifyPreloadedCount(album.id));
+    // Opening the detail page is itself a history entry; refresh the
+    // continue-reading target from the local record.
+    try {
+      await FkViewLog.instance.recordAlbum(album);
+      if (current()) {
+        final view = FkViewLog.instance.find(comicId);
+        setState(() => _viewFuture = Future<ViewLog?>.value(view));
+      }
+    } catch (error) {
+      debugPrient('detail view log $comicId failed: $error');
+    }
+    try {
+      final download = await methods.downloadAlbumById(comicId);
+      final downloaded = download?.isDownloaded ?? false;
+      if (current() && downloaded != _isDownloaded) {
+        setState(() => _isDownloaded = downloaded);
+      }
+      if (downloaded) {
+        unawaited(_refreshChapterLocals());
+      }
+    } catch (_) {
+      // Download status only drives the toolbar icon and local page paths.
+    }
   }
 
   Future<void> _verifyPreloadedCount(int comicId) async {
@@ -166,40 +303,61 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     }
   }
 
+  void _startChapterLoad(AlbumResponse album, int chapterId) {
+    _pendingChapterId = chapterId;
+    _chapterFuture = _loadDetailChapter(album, chapterId);
+  }
+
   Future<ChapterResponse> _loadDetailChapter(
     AlbumResponse album,
     int chapterId,
   ) async {
-    ChapterResponse? chapter;
-    final locals = <String, String>{};
-    if (_isDownloaded) {
+    ChapterResponse chapter;
+    FkDataLoadInfo? loadInfo;
+    final downloaded = _isDownloaded
+        ? await _downloadedChapter(album, chapterId)
+        : null;
+    if (downloaded != null) {
+      // Downloaded albums list their local pages first, just like before.
+      chapter = downloaded;
+    } else {
       try {
-        final images = await methods.dlImageByChapterId(chapterId);
-        if (images.isNotEmpty) {
-          final series = album.series.where((item) => item.id == chapterId);
-          final name = series.isEmpty ? album.name : series.first.name;
-          for (final image in images) {
-            final path = image.localPath?.trim();
-            if (path != null && path.isNotEmpty) {
-              locals[image.name] = path;
-            }
-          }
-          chapter = ChapterResponse(
-            id: chapterId,
-            series: album.series,
-            tags: album.tags.join(' / '),
-            name: name,
-            images: [for (final image in images) image.name],
-            seriesId: album.id,
-            isFavorite: album.isFavorite,
-            liked: false,
-            offlineImages: images,
-          );
+        // Cache-first: a preloaded chapter payload resolves without any
+        // interface call, so the cached grid paints immediately.
+        chapter = await methods.chapter(
+          chapterId,
+          onLoadInfo: (info) => loadInfo = info,
+        );
+      } catch (error) {
+        // Downloaded albums can still list their local pages when the online
+        // chapter payload is unavailable.
+        final fallback = await _downloadedChapter(album, chapterId);
+        if (fallback == null) {
+          rethrow;
         }
-      } catch (_) {}
+        chapter = fallback;
+      }
     }
-    chapter ??= await methods.chapter(chapterId);
     if (mounted && chapterId == _selectedChapterId) {
+      if (loadInfo != null) {
+        FkTaskManager.instance.noteDetailDataLoad(
+          stage: FkDetailDataStage.chapter,
+          info: loadInfo!,
+        );
+      } else {
+        FkTaskManager.instance.noteDetailDataLoad(
+          stage: FkDetailDataStage.chapter,
+          info: const FkDataLoadInfo(source: FkDataLoadSource.cache),
+        );
+      }
+      final locals = <String, String>{};
+      for (final image in chapter.offlineImages ?? const <DlImage>[]) {
+        final path = image.localPath?.trim();
+        if (path != null && path.isNotEmpty) {
+          locals[image.name] = path;
+        }
+      }
+      _appliedChapter = chapter;
       _detailLocalPaths
         ..clear()
         ..addAll(locals);
@@ -214,11 +372,96 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       unawaited(
         FkImageCacheIndex.instance.recountChapter(widget.comicId, chapter.id),
       );
+      if (locals.isEmpty && _isDownloaded) {
+        unawaited(_mergeDownloadLocals(chapter));
+      }
+    }
+    if (_pendingChapterId == chapterId) {
+      _pendingChapterId = 0;
     }
     return chapter;
   }
 
-  void _openDetailImage(ChapterResponse chapter, int index) {
+  /// Builds the chapter from download metadata, without waiting for the
+  /// online chapter interface. Returns null when nothing is downloaded.
+  Future<ChapterResponse?> _downloadedChapter(
+    AlbumResponse album,
+    int chapterId,
+  ) async {
+    try {
+      final images = await methods.dlImageByChapterId(chapterId);
+      if (images.isEmpty) {
+        return null;
+      }
+      final series = album.series.where((item) => item.id == chapterId);
+      final name = series.isEmpty ? album.name : series.first.name;
+      return ChapterResponse(
+        id: chapterId,
+        series: album.series,
+        tags: album.tags.join(' / '),
+        name: name,
+        images: [for (final image in images) image.name],
+        seriesId: album.id,
+        isFavorite: album.isFavorite,
+        liked: false,
+        offlineImages: images,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Merges downloaded local page paths into the visible chapter without
+  /// delaying the cached image grid.
+  Future<void> _mergeDownloadLocals(ChapterResponse chapter) async {
+    if (chapter.images.isEmpty) {
+      return;
+    }
+    try {
+      final images = await methods.dlImageByChapterId(chapter.id);
+      if (images.isEmpty || !mounted || _selectedChapterId != chapter.id) {
+        return;
+      }
+      final locals = <String, String>{};
+      for (final image in images) {
+        final path = image.localPath?.trim();
+        if (path != null && path.isNotEmpty) {
+          locals[image.name] = path;
+        }
+      }
+      if (locals.isEmpty) {
+        return;
+      }
+      setState(() {
+        _detailLocalPaths
+          ..clear()
+          ..addAll(locals);
+        _imageRevision++;
+      });
+      FkTaskManager.instance.updateDetailChapter(
+        chapterId: chapter.id,
+        chapterName: chapter.name,
+        images: chapter.images,
+        localPaths: Map<String, String>.from(locals),
+      );
+    } catch (error) {
+      debugPrient('detail locals ${chapter.id} failed: $error');
+    }
+  }
+
+  Future<void> _refreshChapterLocals() async {
+    final chapter = _appliedChapter;
+    if (chapter == null) {
+      return;
+    }
+    await _mergeDownloadLocals(chapter);
+  }
+
+  void _openDetailImage(
+    AlbumResponse album,
+    ChapterResponse chapter,
+    int index,
+  ) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => DetailImageViewerScreen(
@@ -227,9 +470,51 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
           localPaths: Map<String, String>.from(_detailLocalPaths),
           title: chapter.name,
           initialIndex: index,
+          chapters: album.series,
+          downloaded: _isDownloaded,
+          // Cross-chapter paging in the viewer moves the detail page with it so
+          // the preload task switches to the chapter being viewed.
+          onChapterChanged: (series) => _selectChapter(album, series),
         ),
       ),
     );
+  }
+
+  /// Switches the selected chapter and hands it to the detail preload task.
+  void _selectChapter(AlbumResponse album, Series chapter) {
+    if (chapter.id == _selectedChapterId) {
+      return;
+    }
+    FkTaskManager.instance.prepareDetailChapter(
+      chapterId: chapter.id,
+      chapterName: chapter.name,
+    );
+    setState(() {
+      _selectedChapterId = chapter.id;
+      _appliedChapter = null;
+      _detailLocalPaths.clear();
+      _detailImageSizes.clear();
+      _startChapterLoad(album, chapter.id);
+    });
+  }
+
+  /// Horizontal swipe on the detail body: previous/next chapter.
+  void _switchChapter(AlbumResponse album, int delta) {
+    final series = album.series;
+    if (series.length <= 1) {
+      return;
+    }
+    final index = series.indexWhere(
+      (chapter) => chapter.id == _selectedChapterId,
+    );
+    if (index < 0) {
+      return;
+    }
+    final next = index + delta;
+    if (next < 0 || next >= series.length) {
+      return;
+    }
+    _selectChapter(album, series[next]);
   }
 
   Future<void> _cycleDetailImageSize() async {
@@ -280,6 +565,28 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     );
     FkTaskManager.instance.revision.addListener(_onTaskChanged);
     unawaited(_initFavorite());
+    unawaited(_primeDownloadedStatus());
+  }
+
+  /// Download status from the local snapshot, so downloaded albums do not wait
+  /// for the download interface before choosing their local page paths.
+  Future<void> _primeDownloadedStatus() async {
+    try {
+      final downloads = await FkDownloadCache.instance.read();
+      final downloaded = downloads.any(
+        (item) => item.id == widget.comicId && item.isDownloaded,
+      );
+      if (!mounted || downloaded == _isDownloaded) {
+        return;
+      }
+      setState(() => _isDownloaded = downloaded);
+      final chapter = _appliedChapter;
+      if (downloaded && chapter != null) {
+        unawaited(_mergeDownloadLocals(chapter));
+      }
+    } catch (error) {
+      debugPrient('detail downloaded status ${widget.comicId} failed: $error');
+    }
   }
 
   void _onTaskChanged() {
@@ -358,6 +665,11 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
             'ID ${widget.comicId}',
       );
       _listingDateFuture = null;
+      _displayedAlbum = null;
+      _appliedChapter = null;
+      _pendingChapterId = 0;
+      _selectedChapterId = 0;
+      _isDownloaded = false;
       _albumFuture = _loadAlbum();
       _viewFuture = methods.findViewLog(widget.comicId);
       _detailLocalPaths.clear();
@@ -365,6 +677,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       _imageRevision++;
       _favorite = FkLocalFavorites.instance.isFavorite(widget.comicId);
       unawaited(_initFavorite());
+      unawaited(_primeDownloadedStatus());
     }
   }
 
@@ -394,8 +707,12 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
     });
     try {
       await future;
-    } catch (_) {
-      // The album FutureBuilder owns the retry state.
+    } catch (error) {
+      // Without a previous snapshot the FutureBuilder owns the retry state;
+      // with one, the old album stays visible and the failure is reported.
+      if (mounted && _displayedAlbum != null) {
+        defaultToast(context, '$error');
+      }
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
@@ -515,11 +832,13 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       child: FutureBuilder<AlbumResponse>(
         future: _albumFuture,
         builder: (context, snapshot) {
+          // A solidified cached album paints immediately; the interface
+          // future only replaces it when it actually finishes.
           final album =
               snapshot.connectionState == ConnectionState.done &&
                   !snapshot.hasError
-              ? snapshot.data
-              : null;
+              ? snapshot.data ?? _displayedAlbum
+              : _displayedAlbum;
           return Scaffold(
             backgroundColor: background,
             appBar: AppBar(
@@ -716,35 +1035,45 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
       backgroundColor: indicatorSurface,
       child: ScrollConfiguration(
         behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
-        child: SingleChildScrollView(
-          key: const ValueKey('comic-detail-scroll'),
-          physics: _refreshing
-              ? const NeverScrollableScrollPhysics()
-              : const _DampedPullScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: _contentWidth),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ComicDetailHeader(
-                    key: ValueKey(album.id),
-                    album: album,
-                    listingDateFuture: _listingDateFuture,
-                    simple: effectiveComicInfoSimple(
-                      widget.simple,
-                      widget.comicId,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragEnd: (details) {
+            final velocity = details.primaryVelocity ?? 0;
+            if (velocity.abs() < 180) {
+              return;
+            }
+            _switchChapter(album, velocity < 0 ? 1 : -1);
+          },
+          child: SingleChildScrollView(
+            key: const ValueKey('comic-detail-scroll'),
+            physics: _refreshing
+                ? const NeverScrollableScrollPhysics()
+                : const _DampedPullScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _contentWidth),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ComicDetailHeader(
+                      key: ValueKey(album.id),
+                      album: album,
+                      listingDateFuture: _listingDateFuture,
+                      simple: effectiveComicInfoSimple(
+                        widget.simple,
+                        widget.comicId,
+                      ),
+                      onSearch: _search,
                     ),
-                    onSearch: _search,
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
-                    child: _chapterSection(album),
-                  ),
-                ],
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+                      child: _chapterSection(album),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -772,17 +1101,8 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                   selected: chapter.id == _selectedChapterId,
                   showCheckmark: false,
                   onSelected: (selected) {
-                    if (!selected || chapter.id == _selectedChapterId) return;
-                    FkTaskManager.instance.prepareDetailChapter(
-                      chapterId: chapter.id,
-                      chapterName: chapter.name,
-                    );
-                    setState(() {
-                      _selectedChapterId = chapter.id;
-                      _detailLocalPaths.clear();
-                      _detailImageSizes.clear();
-                      _chapterFuture = _loadDetailChapter(album, chapter.id);
-                    });
+                    if (!selected) return;
+                    _selectChapter(album, chapter);
                   },
                 );
               },
@@ -803,10 +1123,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
               return Center(
                 child: TextButton.icon(
                   onPressed: () => setState(() {
-                    _chapterFuture = _loadDetailChapter(
-                      album,
-                      _selectedChapterId,
-                    );
+                    _startChapterLoad(album, _selectedChapterId);
                   }),
                   icon: const Icon(Icons.refresh),
                   label: Text(
@@ -834,7 +1151,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (var index = 0; index < chapter.images.length; index++)
-                    _largeDetailImage(chapter, index),
+                    _largeDetailImage(album, chapter, index),
                 ],
               );
             }
@@ -853,7 +1170,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
                 final name = chapter.images[index];
                 final localPath = _detailLocalPaths[name];
                 return GestureDetector(
-                  onTap: () => _openDetailImage(chapter, index),
+                  onTap: () => _openDetailImage(album, chapter, index),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(6),
                     child: SizedBox.expand(
@@ -879,7 +1196,11 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
 
   /// Large mode draws one page per row at its real aspect ratio. The image
   /// keeps its full width and `BoxFit.contain` prevents any cropping.
-  Widget _largeDetailImage(ChapterResponse chapter, int index) {
+  Widget _largeDetailImage(
+    AlbumResponse album,
+    ChapterResponse chapter,
+    int index,
+  ) {
     final name = chapter.images[index];
     final localPath = _detailLocalPaths[name];
     final size = _detailImageSizes[name];
@@ -891,7 +1212,7 @@ class _ComicInfoScreenState extends State<ComicInfoScreen> with RouteAware {
         bottom: index == chapter.images.length - 1 ? 0 : 6,
       ),
       child: GestureDetector(
-        onTap: () => _openDetailImage(chapter, index),
+        onTap: () => _openDetailImage(album, chapter, index),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(6),
           child: AspectRatio(

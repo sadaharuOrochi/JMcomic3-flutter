@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Solid black tile behind the Termux-style foreground so the masked
+         adaptive icon matches the legacy launcher PNGs. -->
+    <color name="ic_launcher_background">#000000</color>
+</resources>

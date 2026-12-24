@@ -666,6 +666,23 @@ ON CONFLICT(cache_key) DO UPDATE SET
     }
   }
 
+  /// Page count recorded for [chapterId], or 0 when it is still unknown.
+  int chapterImageTotalOf(int chapterId) {
+    final database = _db.maybeDb;
+    if (database == null || chapterId <= 0) {
+      return 0;
+    }
+    try {
+      final rows = database.select(
+        'SELECT image_total FROM comic_chapter WHERE chapter_id = ?',
+        [chapterId],
+      );
+      return rows.isEmpty ? 0 : _asInt(rows.first['image_total']);
+    } catch (_) {
+      return 0;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Image cache index
   // ---------------------------------------------------------------------------

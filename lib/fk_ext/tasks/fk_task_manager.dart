@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:jmcomic3/basic/image_files.dart';
 import 'package:jmcomic3/basic/log.dart';
 
+import '../data/fk_data_cache.dart';
 import '../images/fk_image_activity.dart';
 import '../images/fk_image_cache.dart';
 import '../list_cache/fk_list_cache.dart';
@@ -11,6 +12,32 @@ import '../list_cache/fk_list_identity.dart';
 
 /// Which preload task currently owns the foreground image/network slots.
 enum FkPreloadTaskKind { none, list, detail }
+
+/// Which detail payload a load report belongs to.
+enum FkDetailDataStage { album, chapter }
+
+/// Whether a detail payload was served by the interface or the local cache.
+enum FkDetailDataOrigin { unknown, cache, network }
+
+/// One album/chapter data load, shown in the task manager.
+class FkDetailDataLoad {
+  FkDetailDataOrigin origin = FkDetailDataOrigin.unknown;
+
+  /// Actual backend request time (zero when only the cache was read).
+  Duration networkElapsed = Duration.zero;
+  bool networkOk = true;
+  bool refreshPending = false;
+
+  bool get usedInterface => origin == FkDetailDataOrigin.network;
+  bool get usedCache => origin == FkDetailDataOrigin.cache;
+
+  void reset() {
+    origin = FkDetailDataOrigin.unknown;
+    networkElapsed = Duration.zero;
+    networkOk = true;
+    refreshPending = false;
+  }
+}
 
 /// Progress of the detail preload task (chapter data + page images).
 class FkDetailPreloadStats {
@@ -26,6 +53,8 @@ class FkDetailPreloadStats {
   bool running = false;
   DateTime? startedAt;
   String note = '';
+  final FkDetailDataLoad albumLoad = FkDetailDataLoad();
+  final FkDetailDataLoad chapterLoad = FkDetailDataLoad();
 
   int get cached => alreadyCached + loaded;
 
@@ -33,6 +62,14 @@ class FkDetailPreloadStats {
     final left = total - cached - failed;
     return left < 0 ? 0 : left;
   }
+
+  /// Backend request time of the detail payloads, not the wall-clock time the
+  /// page has been open. Cache-only loads contribute zero.
+  Duration get interfaceElapsed =>
+      albumLoad.networkElapsed + chapterLoad.networkElapsed;
+
+  bool get interfaceCalled =>
+      albumLoad.usedInterface || chapterLoad.usedInterface;
 
   Duration get elapsed {
     final start = startedAt;
@@ -52,6 +89,7 @@ class FkDetailPreloadStats {
     failed = 0;
     running = false;
     note = '';
+    chapterLoad.reset();
   }
 }
 
@@ -244,7 +282,8 @@ class FkTaskManager with WidgetsBindingObserver {
       ..comicId = comicId
       ..comicName = comicName.trim().isEmpty ? 'ID $comicId' : comicName.trim()
       ..startedAt = DateTime.now()
-      ..resetChapter();
+      ..resetChapter()
+      ..albumLoad.reset();
     _kind = FkPreloadTaskKind.detail;
     _startedAt = DateTime.now();
     _beginDetailDataWait();
@@ -259,6 +298,28 @@ class FkTaskManager with WidgetsBindingObserver {
       return;
     }
     _detail.comicName = name.trim();
+    _bump();
+  }
+
+  /// Records where the detail album/chapter payload came from. The task
+  /// manager shows this so a cache hit is not mistaken for an interface wait.
+  void noteDetailDataLoad({
+    required FkDetailDataStage stage,
+    required FkDataLoadInfo info,
+  }) {
+    if (_kind != FkPreloadTaskKind.detail) {
+      return;
+    }
+    final target = stage == FkDetailDataStage.album
+        ? _detail.albumLoad
+        : _detail.chapterLoad;
+    target
+      ..origin = info.source == FkDataLoadSource.network
+          ? FkDetailDataOrigin.network
+          : FkDetailDataOrigin.cache
+      ..networkElapsed = info.networkElapsed
+      ..networkOk = info.networkOk
+      ..refreshPending = info.refreshPending;
     _bump();
   }
 
@@ -279,7 +340,8 @@ class FkTaskManager with WidgetsBindingObserver {
       ..alreadyCached = 0
       ..loaded = 0
       ..failed = 0
-      ..note = '';
+      ..note = ''
+      ..chapterLoad.reset();
     _detailNames.clear();
     _detailLocalPaths.clear();
     _detailFailedNames.clear();

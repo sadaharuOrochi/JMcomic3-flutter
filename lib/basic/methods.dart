@@ -72,12 +72,14 @@ class Methods {
     T Function(Map<String, dynamic>) mapper, {
     String label = '',
     bool forceRefresh = false,
+    FkDataLoadInfoCallback? onLoadInfo,
   }) async {
     final raw = await FkDataCache.instance.load(
       '$method|$key',
       ttl: cache.ttl,
       label: label.isEmpty ? method : label,
       forceRefresh: forceRefresh,
+      onLoadInfo: onLoadInfo,
       fetch: () => _invoke(method, params),
     );
     return decodeEntityResponse(raw, method, mapper);
@@ -258,6 +260,7 @@ class Methods {
     bool ignoreViewLog = false,
     bool includeListingDate = true,
     bool forceRefresh = false,
+    FkDataLoadInfoCallback? onLoadInfo,
   }) async {
     final cacheKey = "$id|$ignoreViewLog|$includeListingDate";
     final params = {
@@ -279,6 +282,7 @@ class Methods {
         params,
         AlbumResponse.fromJson,
         label: '详情 $id',
+        onLoadInfo: onLoadInfo,
       );
     }
     return _cachedEntity(
@@ -289,7 +293,38 @@ class Methods {
       AlbumResponse.fromJson,
       label: '详情 $id',
       forceRefresh: forceRefresh,
+      onLoadInfo: onLoadInfo,
     );
+  }
+
+  /// Any cached album payload for [id], without issuing a request.
+  ///
+  /// Different entry points store the same snapshot under different
+  /// `ignore_view_log` / `include_listing_date` keys (the idle task uses the
+  /// defaults), so the detail page checks every variant before waiting for the
+  /// interface. Returns null when nothing has been cached yet.
+  Future<AlbumResponse?> cachedAlbumOnly(int id) async {
+    for (final ignore in [false, true]) {
+      for (final listing in [false, true]) {
+        final raw = await FkDataCache.instance.peek(
+          'album|$id|$ignore|$listing',
+        );
+        if (raw == null) {
+          continue;
+        }
+        AlbumResponse? decoded;
+        try {
+          decoded = decodeEntityResponse(raw, 'album', AlbumResponse.fromJson);
+        } catch (_) {
+          // Ignore malformed legacy payloads and keep looking.
+          decoded = null;
+        }
+        if (decoded != null) {
+          return decoded;
+        }
+      }
+    }
+    return null;
   }
 
   /// API publication date, separate from the core album request.
@@ -309,13 +344,17 @@ class Methods {
     throw const FormatException('Invalid album listing date');
   }
 
-  Future<ChapterResponse> chapter(int id) => _cachedEntity(
+  Future<ChapterResponse> chapter(
+    int id, {
+    FkDataLoadInfoCallback? onLoadInfo,
+  }) => _cachedEntity(
     _albumCache,
     'chapter|$id',
     'chapter',
     id,
     ChapterResponse.fromJson,
     label: '章节 $id',
+    onLoadInfo: onLoadInfo,
   );
 
   Future<CommentPage> forum(String? mode, int? aid, int? uid, int page) async {
@@ -987,8 +1026,11 @@ class Methods {
 
   /// Holds a foreground notification while the idle task downloads in the
   /// background, so Android keeps background network available.
-  Future<void> androidStartIdleKeepAlive(String title) async {
-    await _transport.invokePlatform('androidStartIdleKeepAlive', title);
+  Future<void> androidStartIdleKeepAlive(String title, String content) async {
+    await _transport.invokePlatform('androidStartIdleKeepAlive', {
+      'title': title,
+      'content': content,
+    });
   }
 
   Future<void> androidStopIdleKeepAlive() async {

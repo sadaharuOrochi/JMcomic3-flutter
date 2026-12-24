@@ -93,6 +93,32 @@ class FkImageCache {
     }
   }
 
+  /// Synchronous variant of [lookup] for hot scanning loops.
+  ///
+  /// Returns null when the root has not been resolved yet; callers that rely
+  /// on it must await [ensureReadyRoot] first.
+  String? lookupSync(String key) {
+    final root = _root;
+    if (root == null) {
+      return null;
+    }
+    final file = File('$root/${_relativePathForKey(key)}');
+    try {
+      if (!file.existsSync()) {
+        return null;
+      }
+      final length = file.lengthSync();
+      if (length <= 0) {
+        file.deleteSync();
+        return null;
+      }
+      return file.path;
+    } catch (e) {
+      debugPrient('FkImageCache lookupSync failed [$key]: $e');
+      return null;
+    }
+  }
+
   /// Copies [sourcePath] into the cache when [key] is missing.
   Future<String?> storeFromPath(String key, String sourcePath) async {
     try {

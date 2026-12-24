@@ -11,6 +11,33 @@ import '../db/fk_comic_repository.dart';
 import '../db/fk_db.dart';
 import '../fk_cache_alerts.dart';
 
+/// Where a payload served by [FkDataCache.load] came from.
+enum FkDataLoadSource { cache, network }
+
+/// Describes one [FkDataCache.load] result so task UI can tell whether the
+/// detail payload came from the interface or from the solidified cache.
+class FkDataLoadInfo {
+  const FkDataLoadInfo({
+    required this.source,
+    this.networkElapsed = Duration.zero,
+    this.networkOk = true,
+    this.refreshPending = false,
+  });
+
+  final FkDataLoadSource source;
+
+  /// Time spent in the backend request (zero for a cache-only hit).
+  final Duration networkElapsed;
+
+  /// False when the interface failed and a cached payload was used instead.
+  final bool networkOk;
+
+  /// True when stale cached data was served and a background refresh started.
+  final bool refreshPending;
+}
+
+typedef FkDataLoadInfoCallback = void Function(FkDataLoadInfo info);
+
 /// One cached data request, shown in the debug dialog.
 class FkDataStat {
   FkDataStat({required this.key, required this.label});
@@ -193,24 +220,56 @@ class FkDataCache {
     required Future<String> Function() fetch,
     String label = '',
     bool forceRefresh = false,
+    FkDataLoadInfoCallback? onLoadInfo,
   }) async {
     final stat = statOf(key, label);
     final cached = await _read(key, stat);
     if (cached == null) {
-      return _fetchNow(key, stat, fetch);
+      final startedAt = DateTime.now();
+      try {
+        final raw = await _fetchNow(key, stat, fetch);
+        onLoadInfo?.call(
+          FkDataLoadInfo(
+            source: FkDataLoadSource.network,
+            networkElapsed: DateTime.now().difference(startedAt),
+          ),
+        );
+        return raw;
+      } catch (error) {
+        onLoadInfo?.call(
+          FkDataLoadInfo(
+            source: FkDataLoadSource.network,
+            networkElapsed: DateTime.now().difference(startedAt),
+            networkOk: false,
+          ),
+        );
+        rethrow;
+      }
     }
     if (forceRefresh) {
+      final startedAt = DateTime.now();
       final started = _refresh(key, stat, fetch, replaceMemory: true);
       await started;
       final refreshed = await _read(key, stat);
+      onLoadInfo?.call(
+        FkDataLoadInfo(
+          source: FkDataLoadSource.network,
+          networkElapsed: DateTime.now().difference(startedAt),
+          networkOk: stat.lastOk ?? false,
+        ),
+      );
       if (refreshed != null) {
         return refreshed.raw;
       }
       return cached.raw;
     }
-    if (cached.isOlderThan(ttl)) {
+    final stale = cached.isOlderThan(ttl);
+    if (stale) {
       unawaited(_refresh(key, stat, fetch));
     }
+    onLoadInfo?.call(
+      FkDataLoadInfo(source: FkDataLoadSource.cache, refreshPending: stale),
+    );
     return cached.raw;
   }
 
@@ -494,9 +553,7 @@ class FkDataCache {
 
   Future<void> _write(String key, String raw, int at, int created) async {
     if (!FkDb.instance.isOpen) {
-      reportFkCacheRootFailure(
-        '接口缓存保存失败：数据库未打开（${effectiveFkCacheRoot()}）',
-      );
+      reportFkCacheRootFailure('接口缓存保存失败：数据库未打开（${effectiveFkCacheRoot()}）');
       return;
     }
     try {

@@ -1,6 +1,6 @@
 # README-FK：离线优先分支变更与术语约定
 
-本文档记录本分支（`act.fk.jmc`，应用名 `JMcomic3 FK`）到目前为止的功能变更、缓存目录约定和术语叫法，供后续开发和需求沟通对齐使用。
+本文档记录本分支（`act.fk.jmc`，应用名 `Termux FK`）到目前为止的功能变更、缓存目录约定和术语叫法，供后续开发和需求沟通对齐使用。
 
 基础工程结构见根目录 `intro.md`；列表缓存扩展见 `intro-扩展代码.md`。本文是这两者的补充，重点在“离线优先/固化缓存”相关的行为与命名。
 
@@ -129,7 +129,7 @@
 
 ### 3.9 构建与签名
 
-- 包名 `act.fk.jmc`，应用名 `JMcomic3 FK`，可与官方 `com.jmcomic3.yee` 及旧 FK `com.fk.jmcomic3` 共存。
+- 包名 `act.fk.jmc`，应用名 `Termux FK`（图标为 Termux 风格），可与官方 `com.jmcomic3.yee` 及旧 FK `com.fk.jmcomic3` 共存。
 - 正式签名文件：`android/jmcomic3-fk-release.jks` + `android/key.properties`（均已被 gitignore，务必自行备份）。
 - 本地构建命令：
   - Android：`.\scripts\build_android_local.ps1 -NoDebugSign`

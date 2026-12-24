@@ -8,18 +8,21 @@ const _intervalKey = 'fkPreloadIntervalSeconds';
 const _retryIntervalKey = 'fkPreloadRetryIntervalSeconds';
 const _imageConcurrencyKey = 'fkPreloadImageConcurrency';
 const _imageRetriesKey = 'fkPreloadImageRetries';
+const _idleScanConcurrencyKey = 'fkIdleScanConcurrency';
 
 const int defaultFkPreloadPages = 20;
 const int defaultFkPreloadIntervalSeconds = 10;
 const int defaultFkPreloadRetryIntervalSeconds = 3;
 const int defaultFkPreloadImageConcurrency = 4;
 const int defaultFkPreloadImageRetries = 1;
+const int defaultFkIdleScanConcurrency = 3;
 
 int _pages = defaultFkPreloadPages;
 int _intervalSeconds = defaultFkPreloadIntervalSeconds;
 int _retryIntervalSeconds = defaultFkPreloadRetryIntervalSeconds;
 int _imageConcurrency = defaultFkPreloadImageConcurrency;
 int _imageRetries = defaultFkPreloadImageRetries;
+int _idleScanConcurrency = defaultFkIdleScanConcurrency;
 
 Future<void> initFkPreloadSettings() async {
   try {
@@ -53,6 +56,12 @@ Future<void> initFkPreloadSettings() async {
       min: 0,
       max: 5,
     );
+    _idleScanConcurrency = parseBoundedIntPropertyValue(
+      await methods.loadProperty(_idleScanConcurrencyKey),
+      fallback: defaultFkIdleScanConcurrency,
+      min: 1,
+      max: 16,
+    );
   } catch (e) {
     debugPrient('initFkPreloadSettings failed: $e');
   }
@@ -67,6 +76,8 @@ int currentFkPreloadRetryIntervalSeconds() => _retryIntervalSeconds;
 int currentFkPreloadImageConcurrency() => _imageConcurrency;
 
 int currentFkPreloadImageRetries() => _imageRetries;
+
+int currentFkIdleScanConcurrency() => _idleScanConcurrency;
 
 Future<void> setFkPreloadPages(int value) async {
   _pages = value.clamp(1, 100);
@@ -91,4 +102,9 @@ Future<void> setFkPreloadImageConcurrency(int value) async {
 Future<void> setFkPreloadImageRetries(int value) async {
   _imageRetries = value.clamp(0, 5);
   await methods.saveProperty(_imageRetriesKey, '$_imageRetries');
+}
+
+Future<void> setFkIdleScanConcurrency(int value) async {
+  _idleScanConcurrency = value.clamp(1, 16);
+  await methods.saveProperty(_idleScanConcurrencyKey, '$_idleScanConcurrency');
 }

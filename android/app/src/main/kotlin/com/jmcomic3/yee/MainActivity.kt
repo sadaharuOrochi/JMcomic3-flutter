@@ -296,7 +296,12 @@ class MainActivity : FlutterActivity() {
         }
         if (call.method == "androidStartIdleKeepAlive") {
             try {
-                IdleKeepAliveService.start(this, call.arguments<String>() ?: "")
+                val args = call.arguments as? Map<*, *>
+                IdleKeepAliveService.start(
+                    this,
+                    args?.get("title") as? String ?: "",
+                    args?.get("content") as? String ?: "",
+                )
                 result.success(null)
             } catch (error: Exception) {
                 result.error("idle_keep_alive", error.message, null)

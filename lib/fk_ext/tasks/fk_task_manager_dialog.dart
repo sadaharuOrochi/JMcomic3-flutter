@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:jmcomic3/configs/battery_optimization.dart';
 import 'package:jmcomic3/configs/idle_keep_alive.dart';
 import 'package:jmcomic3/fk_ext/images/fk_idle_backfill.dart';
 import 'package:jmcomic3/fk_ext/list_cache/fk_list_cache.dart';
@@ -8,6 +9,7 @@ import 'package:jmcomic3/fk_ext/list_cache/fk_list_identity.dart';
 import 'package:jmcomic3/fk_ext/local/fk_local_favorites.dart';
 import 'package:jmcomic3/l10n/app_localizations.dart';
 import 'package:jmcomic3/screens/comic_info_screen.dart';
+import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/images.dart';
 
 import 'fk_task_manager.dart';
@@ -246,8 +248,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           title: context.l10n.tr('数据预加载', en: 'Page data'),
           icon: Icons.cloud_download_outlined,
           progress: _progressRatio(
-            done:
-                (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
+            done: (preload?.succeeded ?? 0) + (preload?.failed ?? 0),
             failed: preload?.failed ?? 0,
             total: _maxInt(
               preload?.targetPage ?? 0,
@@ -271,16 +272,12 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             OutlinedButton.icon(
               onPressed: () => cache.continuePreload(identity),
               icon: const Icon(Icons.play_arrow, size: 17),
-              label: Text(
-                context.l10n.tr('继续预加载', en: 'Continue preload'),
-              ),
+              label: Text(context.l10n.tr('继续预加载', en: 'Continue preload')),
             ),
             OutlinedButton.icon(
               // Pausing cancels the in-flight request, so no files are written
               // if the app is force-closed afterwards.
-              onPressed: paused
-                  ? null
-                  : () => cache.pausePreload(identity),
+              onPressed: paused ? null : () => cache.pausePreload(identity),
               icon: const Icon(Icons.pause, size: 17),
               label: Text(context.l10n.tr('暂停预加载', en: 'Pause preload')),
             ),
@@ -307,10 +304,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             done: covers.loaded,
             failed: covers.failed,
             total:
-                covers.loaded +
-                covers.failed +
-                covers.pending +
-                covers.active,
+                covers.loaded + covers.failed + covers.pending + covers.active,
           ),
           lines: [
             context.l10n.tr(
@@ -446,6 +440,24 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             en: 'Loaded · ${stats.total} images',
           )
         : context.l10n.tr('章节数据加载中…', en: 'Loading chapter data…');
+    final albumSource = _detailDataSource(context, stats.albumLoad);
+    final chapterSource = _detailDataSource(context, stats.chapterLoad);
+    final refreshing =
+        stats.albumLoad.refreshPending || stats.chapterLoad.refreshPending;
+    final interfaceLine = stats.interfaceCalled
+        ? context.l10n.tr(
+            '详情任务耗时（接口）${_formatApiElapsed(stats.interfaceElapsed)}',
+            en: 'Detail task (interface) ${_formatApiElapsed(stats.interfaceElapsed)}',
+          )
+        : refreshing
+        ? context.l10n.tr(
+            '详情任务耗时 0s（缓存命中，后台接口刷新中）',
+            en: 'Detail task 0s (cache hit; background interface refresh)',
+          )
+        : context.l10n.tr(
+            '详情任务耗时 0s（未调用接口，使用缓存）',
+            en: 'Detail task 0s (cache only, no interface call)',
+          );
     final runLine = stats.running
         ? context.l10n.tr('正在预加载图片', en: 'Downloading images')
         : stats.failed > 0
@@ -470,9 +482,10 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           lines: [
             dataLine,
             context.l10n.tr(
-              '详情任务耗时 ${_formatElapsed(stats.elapsed)}',
-              en: 'Detail task ${_formatElapsed(stats.elapsed)}',
+              '数据来源：详情 $albumSource · 章节 $chapterSource',
+              en: 'Source: album $albumSource · chapter $chapterSource',
             ),
+            interfaceLine,
           ],
           actions: const [],
         ),
@@ -608,6 +621,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           ),
           style: theme.textTheme.bodySmall,
         ),
+        _batteryBanner(context),
         const SizedBox(height: 6),
         Text(
           context.l10n.tr(
@@ -658,9 +672,82 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           )
         else
           for (final favorite in visible)
-            _favoriteRow(context, favorite, stats.priorityComicId),
+            _favoriteRow(
+              context,
+              favorite,
+              stats.priorityComicId,
+              idleBusy: stats.computing || stats.running,
+            ),
       ],
     );
+  }
+
+  /// Warns when the app is not on the power-save allowlist: Battery Saver then
+  /// cuts background network, which is exactly when the idle task is supposed
+  /// to run.
+  Widget _batteryBanner(BuildContext context) {
+    final status = fkBatteryStatus.value;
+    if (!status.supported || status.ignoringOptimizations) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        decoration: BoxDecoration(
+          color: scheme.errorContainer.withValues(alpha: .55),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.battery_alert_outlined,
+              size: 16,
+              color: scheme.onErrorContainer,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                status.powerSaveMode
+                    ? context.l10n.tr(
+                        '未加入电池白名单，且当前开启了省电模式：后台无法联网，空闲任务会一直等待',
+                        en: 'Not on the battery allowlist and Battery Saver is on: background network is blocked and the idle task waits',
+                      )
+                    : context.l10n.tr(
+                        '未加入电池白名单：开启省电模式后后台将无法联网下载',
+                        en: 'Not on the battery allowlist: Battery Saver would block background downloads',
+                      ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onErrorContainer,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => unawaited(_openBatteryOptimization()),
+              child: Text(context.l10n.tr('去授权', en: 'Allow')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openBatteryOptimization() async {
+    try {
+      await requestIgnoreBatteryOptimizations();
+    } catch (error) {
+      if (mounted) {
+        defaultToast(context, '$error');
+      }
+    }
+    // The system dialog returns immediately; give the setting a moment to land.
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    await refreshFkBatteryStatus();
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Widget _keepAliveButton(BuildContext context) {
@@ -717,8 +804,9 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
   Widget _favoriteRow(
     BuildContext context,
     FkIdleFavoriteStats favorite,
-    int? priorityComicId,
-  ) {
+    int? priorityComicId, {
+    required bool idleBusy,
+  }) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final idle = FkIdleBackfill.instance;
@@ -728,7 +816,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             favorite.required == 0 &&
             favorite.loaded == 0 &&
             favorite.failed == 0 &&
-            !favorite.scanning &&
+            !favorite.executing &&
             !favorite.done
         ? context.l10n.tr('待统计', en: 'Pending scan')
         : favorite.required == 0 && favorite.failed == 0 && favorite.done
@@ -757,7 +845,7 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
                     ),
                   ),
                 ),
-                if (favorite.scanning)
+                if (favorite.executing)
                   Positioned.fill(
                     child: ColoredBox(
                       color: Colors.black38,
@@ -841,18 +929,17 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
               ),
             ),
           ),
-          IconButton(
-            tooltip: context.l10n.tr('开始', en: 'Start'),
-            visualDensity: VisualDensity.compact,
-            onPressed: favorite.scanning
-                ? null
-                : () => idle.startFavorite(favorite.comicId),
-            icon: Icon(
-              prioritized ? Icons.play_circle : Icons.play_circle_outline,
-              size: 20,
-              color: prioritized ? scheme.primary : null,
+          if (!favorite.executing && !favorite.done && !idleBusy)
+            IconButton(
+              tooltip: context.l10n.tr('开始', en: 'Start'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => idle.startFavorite(favorite.comicId),
+              icon: Icon(
+                prioritized ? Icons.play_circle : Icons.play_circle_outline,
+                size: 20,
+                color: prioritized ? scheme.primary : null,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -914,6 +1001,42 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         builder: (_) => ComicInfoScreen(favorite.comicId, favorite.simple),
       ),
     );
+  }
+
+  String _detailDataSource(BuildContext context, FkDetailDataLoad load) {
+    switch (load.origin) {
+      case FkDetailDataOrigin.unknown:
+        return context.l10n.tr('等待中', en: 'pending');
+      case FkDetailDataOrigin.cache:
+        return load.refreshPending
+            ? context.l10n.tr(
+                '缓存（后台接口刷新中）',
+                en: 'cache (background interface refresh)',
+              )
+            : context.l10n.tr('缓存', en: 'cache');
+      case FkDetailDataOrigin.network:
+        if (!load.networkOk) {
+          return context.l10n.tr(
+            '接口失败，已回退缓存',
+            en: 'interface failed; cache used',
+          );
+        }
+        return context.l10n.tr(
+          '接口 ${_formatApiElapsed(load.networkElapsed)}',
+          en: 'interface ${_formatApiElapsed(load.networkElapsed)}',
+        );
+    }
+  }
+
+  String _formatApiElapsed(Duration duration) {
+    final milliseconds = duration.inMilliseconds;
+    if (milliseconds < 1000) {
+      return '${milliseconds}ms';
+    }
+    if (milliseconds < 60000) {
+      return '${(milliseconds / 1000).toStringAsFixed(1)}s';
+    }
+    return _formatElapsed(duration);
   }
 
   String _formatElapsed(Duration duration) {

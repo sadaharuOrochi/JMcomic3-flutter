@@ -32,7 +32,9 @@ class IdleKeepAliveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
             .ifEmpty { DEFAULT_TITLE }
-        val notification = buildNotification(title)
+        val content = intent?.getStringExtra(EXTRA_CONTENT)?.trim().orEmpty()
+            .ifEmpty { DEFAULT_CONTENT }
+        val notification = buildNotification(title, content)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -73,7 +75,7 @@ class IdleKeepAliveService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(title: String): Notification {
+    private fun buildNotification(title: String, content: String): Notification {
         val open = PendingIntent.getActivity(
             this,
             NOTIFICATION_ID,
@@ -88,9 +90,8 @@ class IdleKeepAliveService : Service() {
         }
         builder.setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
-            .setContentText(
-                text("空闲任务在后台运行中", "Idle task is running in the background"),
-            )
+            .setContentText(content)
+            .setStyle(Notification.BigTextStyle().bigText(content))
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -106,11 +107,14 @@ class IdleKeepAliveService : Service() {
         private const val CHANNEL_ID = "idle_keep_alive"
         private const val NOTIFICATION_ID = 3202
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_CONTENT = "content"
         private const val DEFAULT_TITLE = "Testing..."
+        private const val DEFAULT_CONTENT = "…"
 
-        fun start(context: Context, title: String) {
+        fun start(context: Context, title: String, content: String) {
             val intent = Intent(context, IdleKeepAliveService::class.java)
                 .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_CONTENT, content)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

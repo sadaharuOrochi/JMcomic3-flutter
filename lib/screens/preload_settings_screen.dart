@@ -102,6 +102,17 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _editKeepAliveContent() async {
+    final value = await _askText(
+      title: context.l10n.tr('通知详情文字', en: 'Notification text'),
+      current: idleKeepAliveContent(),
+      hint: defaultIdleKeepAliveContent,
+    );
+    if (value == null) return;
+    await setIdleKeepAliveContent(value);
+    if (mounted) setState(() {});
+  }
+
   Future<int?> _askNumber({
     required String title,
     required int current,
@@ -200,6 +211,18 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     );
     if (value == null) return;
     await setFkPreloadImageRetries(value);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editIdleScanConcurrency() async {
+    final value = await _askNumber(
+      title: context.l10n.tr('空闲任务计算并发数', en: 'Idle scan concurrency'),
+      current: currentFkIdleScanConcurrency(),
+      min: 1,
+      max: 16,
+    );
+    if (value == null) return;
+    await setFkIdleScanConcurrency(value);
     if (mounted) setState(() {});
   }
 
@@ -508,6 +531,20 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
             onTap: _editKeepAliveTitle,
           ),
           const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.notes_outlined),
+            title: Text(
+              l10n.tr('通知详情文字', en: 'Notification text'),
+            ),
+            subtitle: Text(
+              l10n.tr(
+                '空闲任务前台通知的第二行文字（当前「${idleKeepAliveContent()}」）',
+                en: 'Second line of the idle-task notification (currently "${idleKeepAliveContent()}")',
+              ),
+            ),
+            onTap: _editKeepAliveContent,
+          ),
+          const Divider(height: 1),
           _sectionHeader(l10n.tr('列表预加载', en: 'List preload')),
           ListTile(
             leading: const Icon(Icons.layers_outlined),
@@ -568,6 +605,20 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               ),
             ),
             onTap: _editRetries,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.hourglass_bottom),
+            title: Text(
+              l10n.tr('空闲任务计算并发数', en: 'Idle scan concurrency'),
+            ),
+            subtitle: Text(
+              l10n.tr(
+                '同时扫描/统计的收藏数量（当前 ${currentFkIdleScanConcurrency()}）',
+                en: 'Favorites scanned in parallel (currently ${currentFkIdleScanConcurrency()})',
+              ),
+            ),
+            onTap: _editIdleScanConcurrency,
           ),
           const Divider(height: 1),
           ListTile(

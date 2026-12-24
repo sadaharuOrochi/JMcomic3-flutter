@@ -98,6 +98,10 @@ class FkImageCacheIndex {
   int chapterPreloadedOf(int comicId, int chapterId) =>
       FkComicRepository.instance.cachedChapterCount(chapterId);
 
+  /// Page count recorded for [chapterId], or 0 when it is still unknown.
+  int chapterImageTotalOf(int chapterId) =>
+      FkComicRepository.instance.chapterImageTotalOf(chapterId);
+
   /// Records how many images of one chapter are already in cache A.
   void rememberChapterPreloaded({
     required int comicId,
