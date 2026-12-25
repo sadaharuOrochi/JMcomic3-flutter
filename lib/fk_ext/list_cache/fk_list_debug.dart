@@ -376,7 +376,6 @@ class _StatusTab extends StatelessWidget {
           '成功 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
         ),
         _kv(context, '耗时', _idleElapsed(stats.elapsed)),
-        if (stats.note.isNotEmpty) _kv(context, '备注', stats.note),
       ],
     );
   }

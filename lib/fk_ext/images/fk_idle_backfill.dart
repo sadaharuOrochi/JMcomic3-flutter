@@ -131,7 +131,6 @@ class FkIdleBackfillStats {
     required this.imagesLoaded,
     required this.imagesFailed,
     required this.elapsed,
-    required this.note,
     required this.favorites,
     required this.startedAt,
     required this.priorityComicId,
@@ -151,7 +150,6 @@ class FkIdleBackfillStats {
   final int imagesLoaded;
   final int imagesFailed;
   final Duration elapsed;
-  final String note;
   final List<FkIdleFavoriteStats> favorites;
   final DateTime? startedAt;
   final int? priorityComicId;
@@ -270,7 +268,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
         (sum, row) => sum + row.failed,
       ),
       elapsed: currentElapsed,
-      note: _done && _doneAt != null ? _summary : '',
       favorites: [for (final row in visibleRows) row.snapshot()],
       startedAt: _startedAt,
       priorityComicId: _priorityId,
@@ -278,16 +275,6 @@ class FkIdleBackfill with WidgetsBindingObserver {
       computing: _computing,
       rounds: [for (final round in rounds) round.snapshot()],
     );
-  }
-
-  String get _summary {
-    final visible = [
-      for (final row in _rows)
-        if (row.shouldShow) row,
-    ];
-    final loaded = visible.fold(0, (sum, row) => sum + row.loaded);
-    final failed = visible.fold(0, (sum, row) => sum + row.failed);
-    return '收藏 ${visible.length} 本 · 本次图片 $loaded 张 · 失败 $failed 张';
   }
 
   void start() {

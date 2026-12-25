@@ -829,16 +829,8 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           style: theme.textTheme.bodySmall,
         ),
         _batteryBanner(context),
-        const SizedBox(height: 6),
-        Text(
-          context.l10n.tr(
-            '收藏 ${stats.favoritesTotal} 本 · 完成 ${stats.favoritesDone} · 本次图片 ${stats.imagesLoaded} · 失败 ${stats.imagesFailed}',
-            en: '${stats.favoritesTotal} favorites · ${stats.favoritesDone} done · ${stats.imagesLoaded} loaded · ${stats.imagesFailed} failed',
-          ),
-          style: theme.textTheme.bodySmall,
-        ),
         if (stats.rounds.isNotEmpty) ...[
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Text(
             context.l10n.tr('执行记录：', en: 'Execution log:'),
             style: theme.textTheme.bodySmall?.copyWith(
@@ -846,9 +838,23 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
             ),
           ),
           for (final round in stats.rounds)
-            Text(
-              _idleRoundLine(context, round),
-              style: theme.textTheme.bodySmall,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text(
+                    _idleRoundLine(context, round),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _idleRoundAverage(context, round),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
         ],
         if (stats.waiting && stats.waitReason.isNotEmpty) ...[
@@ -867,10 +873,6 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
               ),
             ],
           ),
-        ],
-        if (stats.note.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(stats.note, style: theme.textTheme.bodySmall),
         ],
         const SizedBox(height: 10),
         if (visible.isEmpty)
@@ -1253,16 +1255,19 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
   }
 
   String _idleRoundLine(BuildContext context, FkIdleRoundStats round) {
-    final average = context.l10n.tr('平均', en: 'avg');
     final parts = <String>[
       '#${round.number}',
       '${round.images}P',
       _formatWholeBytes(round.bytes),
       if (!round.done) _formatWholeSpeed(round.recentBytesPerSecond),
       _formatRoundElapsed(round.elapsed),
-      '$average ${_formatWholeSpeed(round.bytesPerSecond)}',
     ];
     return parts.join(' · ');
+  }
+
+  String _idleRoundAverage(BuildContext context, FkIdleRoundStats round) {
+    final average = context.l10n.tr('平均', en: 'avg');
+    return '$average ${_formatWholeSpeed(round.bytesPerSecond)}';
   }
 
   String _formatWholeBytes(int bytes) {
