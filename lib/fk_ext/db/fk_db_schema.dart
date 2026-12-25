@@ -1,7 +1,7 @@
 import 'package:sqlite3/sqlite3.dart';
 
 /// Current schema version stored in `PRAGMA user_version`.
-const int fkDbSchemaVersion = 2;
+const int fkDbSchemaVersion = 3;
 
 /// Creates every table and index used by the local database.
 ///
@@ -336,4 +336,17 @@ CREATE TABLE IF NOT EXISTS app_meta (
   v TEXT NOT NULL DEFAULT ''
 )
 ''',
+  '''
+CREATE TABLE IF NOT EXISTS idle_round (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  round_no INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL DEFAULT 0,
+  ended_at INTEGER,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  images INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0
+)
+''',
+  'CREATE INDEX IF NOT EXISTS idx_idle_round_started '
+      'ON idle_round(started_at DESC)',
 ];

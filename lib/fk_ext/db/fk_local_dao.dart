@@ -35,6 +35,37 @@ class FkViewLogRow {
   final int time;
 }
 
+/// One persisted idle-task round.
+class FkIdleRoundRow {
+  const FkIdleRoundRow({
+    required this.id,
+    required this.number,
+    required this.startedAt,
+    required this.endedAt,
+    required this.elapsed,
+    required this.images,
+    required this.bytes,
+  });
+
+  final int id;
+
+  /// 1-based round number within the launch that created it.
+  final int number;
+  final DateTime startedAt;
+  final DateTime? endedAt;
+  final Duration elapsed;
+  final int images;
+  final int bytes;
+
+  double get bytesPerSecond {
+    final milliseconds = elapsed.inMilliseconds;
+    if (milliseconds <= 0) {
+      return 0;
+    }
+    return bytes * 1000 / milliseconds;
+  }
+}
+
 /// SQL access for the local, user-owned tables.
 class FkLocalDao {
   FkLocalDao._();
@@ -715,6 +746,105 @@ INSERT INTO downloads_snapshot (
         );
       }
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Idle rounds
+  // ---------------------------------------------------------------------------
+
+  /// Inserts a newly opened idle round and returns its row id (0 when the
+  /// database is unavailable).
+  int createIdleRound(int number, DateTime startedAt) {
+    final database = _db.maybeDb;
+    if (database == null) {
+      return 0;
+    }
+    try {
+      database.execute(
+        'INSERT INTO idle_round (round_no, started_at, elapsed_ms) '
+        'VALUES (?, ?, 0)',
+        [number, startedAt.millisecondsSinceEpoch],
+      );
+      return database.lastInsertRowId;
+    } catch (error) {
+      debugPrient('FkLocalDao createIdleRound failed: $error');
+      return 0;
+    }
+  }
+
+  void updateIdleRound(
+    int id, {
+    required int images,
+    required int bytes,
+    required Duration elapsed,
+    DateTime? endedAt,
+  }) {
+    final database = _db.maybeDb;
+    if (database == null || id <= 0) {
+      return;
+    }
+    try {
+      database.execute(
+        'UPDATE idle_round SET images = ?, bytes = ?, elapsed_ms = ?, '
+        'ended_at = ? WHERE id = ?',
+        [
+          images,
+          bytes,
+          elapsed.inMilliseconds,
+          endedAt?.millisecondsSinceEpoch,
+          id,
+        ],
+      );
+    } catch (error) {
+      debugPrient('FkLocalDao updateIdleRound failed: $error');
+    }
+  }
+
+  void deleteIdleRound(int id) {
+    final database = _db.maybeDb;
+    if (database == null || id <= 0) {
+      return;
+    }
+    try {
+      database.execute('DELETE FROM idle_round WHERE id = ?', [id]);
+    } catch (error) {
+      debugPrient('FkLocalDao deleteIdleRound failed: $error');
+    }
+  }
+
+  List<FkIdleRoundRow> idleRounds({int limit = 300}) {
+    final database = _db.maybeDb;
+    if (database == null) {
+      return const [];
+    }
+    try {
+      final rows = database.select(
+        'SELECT id, round_no, started_at, ended_at, elapsed_ms, images, bytes '
+        'FROM idle_round ORDER BY started_at DESC, id DESC LIMIT ?',
+        [limit],
+      );
+      return [
+        for (final row in rows)
+          FkIdleRoundRow(
+            id: _asInt(row['id']),
+            number: _asInt(row['round_no']),
+            startedAt: DateTime.fromMillisecondsSinceEpoch(
+              _asInt(row['started_at']),
+            ),
+            endedAt: _asNullableInt(row['ended_at']) == null
+                ? null
+                : DateTime.fromMillisecondsSinceEpoch(
+                    _asInt(row['ended_at']),
+                  ),
+            elapsed: Duration(milliseconds: _asInt(row['elapsed_ms'])),
+            images: _asInt(row['images']),
+            bytes: _asInt(row['bytes']),
+          ),
+      ];
+    } catch (error) {
+      debugPrient('FkLocalDao idleRounds failed: $error');
+      return const [];
+    }
   }
 
   // ---------------------------------------------------------------------------

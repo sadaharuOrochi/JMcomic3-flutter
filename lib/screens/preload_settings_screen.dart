@@ -18,6 +18,7 @@ import 'package:jmcomic3/screens/components/feedback.dart';
 import 'package:jmcomic3/screens/components/file_actions.dart';
 import 'package:jmcomic3/screens/components/fk_cache_permission_button.dart';
 import 'package:jmcomic3/screens/db_backup_list_screen.dart';
+import 'package:jmcomic3/screens/idle_round_log_screen.dart';
 
 class PreloadSettingsScreen extends StatefulWidget {
   const PreloadSettingsScreen({super.key});
@@ -377,6 +378,14 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _openIdleRoundLog() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const IdleRoundLogScreen(),
+      ),
+    );
+  }
+
   Future<void> _initializeDatabase() async {
     if (_dbBusy) return;
     final confirmed = await showDialog<bool>(
@@ -543,6 +552,20 @@ class _PreloadSettingsScreenState extends State<PreloadSettingsScreen> {
               ),
             ),
             onTap: _editKeepAliveContent,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.history_outlined),
+            title: Text(
+              l10n.tr('空闲任务日志', en: 'Idle task log'),
+            ),
+            subtitle: Text(
+              l10n.tr(
+                '查看每轮空闲任务的开始/结束时间与下载统计',
+                en: 'Start/end time and download stats of every idle round',
+              ),
+            ),
+            onTap: _openIdleRoundLog,
           ),
           const Divider(height: 1),
           _sectionHeader(l10n.tr('列表预加载', en: 'List preload')),

@@ -129,6 +129,33 @@ class _DetailImageViewerScreenState extends State<DetailImageViewerScreen> {
       imageName: name,
       localPath: _localPaths[name],
       cacheRevision: _cacheRevision,
+      onTapLeft: () => unawaited(_tapPage(-1)),
+      onTapRight: () => unawaited(_tapPage(1)),
+    );
+  }
+
+  /// Tapping the left/right third of the page moves one page; at the chapter
+  /// edges it continues into the adjacent chapter like a swipe.
+  Future<void> _tapPage(int delta) async {
+    if (_switching || _images.isEmpty) {
+      return;
+    }
+    final target = _index + delta;
+    if (target < 0) {
+      await _switchChapter(-1);
+      return;
+    }
+    if (target >= _images.length) {
+      await _switchChapter(1);
+      return;
+    }
+    if (!_controller.hasClients) {
+      return;
+    }
+    await _controller.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
     );
   }
 
@@ -369,12 +396,16 @@ class _ZoomablePage extends StatefulWidget {
     required this.imageName,
     required this.localPath,
     required this.cacheRevision,
+    required this.onTapLeft,
+    required this.onTapRight,
   });
 
   final int chapterId;
   final String imageName;
   final String? localPath;
   final int cacheRevision;
+  final VoidCallback onTapLeft;
+  final VoidCallback onTapRight;
 
   @override
   State<_ZoomablePage> createState() => _ZoomablePageState();
@@ -405,24 +436,45 @@ class _ZoomablePageState extends State<_ZoomablePage> {
     super.dispose();
   }
 
+  void _handleTap(TapUpDetails details) {
+    // While zoomed, a tap is used for panning/inspecting instead of paging.
+    if (_zoomed) {
+      return;
+    }
+    final width = context.size?.width ?? 0;
+    if (width <= 0) {
+      return;
+    }
+    final x = details.localPosition.dx;
+    if (x < width / 3) {
+      widget.onTapLeft();
+    } else if (x > width * 2 / 3) {
+      widget.onTapRight();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return InteractiveViewer(
-      transformationController: _controller,
-      minScale: 1,
-      maxScale: 4,
-      panEnabled: _zoomed,
-      scaleEnabled: true,
-      child: SizedBox.expand(
-        child: JMPageImage(
-          widget.chapterId,
-          widget.imageName,
-          localPath: widget.localPath,
-          localOnly: widget.localPath != null,
-          cacheOnly: true,
-          cacheRevision: widget.cacheRevision,
-          preserveSourceAspectRatio: true,
-          fit: BoxFit.contain,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: _handleTap,
+      child: InteractiveViewer(
+        transformationController: _controller,
+        minScale: 1,
+        maxScale: 4,
+        panEnabled: _zoomed,
+        scaleEnabled: true,
+        child: SizedBox.expand(
+          child: JMPageImage(
+            widget.chapterId,
+            widget.imageName,
+            localPath: widget.localPath,
+            localOnly: widget.localPath != null,
+            cacheOnly: true,
+            cacheRevision: widget.cacheRevision,
+            preserveSourceAspectRatio: true,
+            fit: BoxFit.contain,
+          ),
         ),
       ),
     );

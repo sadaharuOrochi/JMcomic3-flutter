@@ -9,6 +9,7 @@ import 'package:jmcomic3/configs/battery_optimization.dart';
 import 'package:jmcomic3/configs/fk_preload_settings.dart';
 import 'package:jmcomic3/configs/idle_keep_alive.dart';
 
+import '../db/fk_local_dao.dart';
 import '../list_cache/fk_list_cache.dart';
 import '../local/fk_block_list.dart';
 import '../local/fk_local_favorites.dart';
@@ -88,6 +89,7 @@ class FkIdleRoundStats {
     required this.images,
     required this.bytes,
     required this.elapsed,
+    required this.recentBytesPerSecond,
     required this.done,
   });
 
@@ -102,6 +104,9 @@ class FkIdleRoundStats {
 
   /// Time from the round start until it finished (or until now).
   final Duration elapsed;
+
+  /// Network speed over the last few seconds; 0 once the round finished.
+  final double recentBytesPerSecond;
   final bool done;
 
   double get bytesPerSecond {
@@ -316,6 +321,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
       if (_pollTicks % 15 == 0) {
         unawaited(refreshFkBatteryStatus());
       }
+      _syncCurrentRoundLogIfDue();
       _maybeRun();
     });
     _maybeRun();
@@ -331,6 +337,15 @@ class FkIdleBackfill with WidgetsBindingObserver {
     _computing = false;
     _timer?.cancel();
     _timer = null;
+    final round = _currentRound;
+    if (round != null) {
+      // Persist the final numbers of the round the detached task was filling.
+      if (round.images > 0 || round.bytes > 0) {
+        _syncRoundLog(round, finished: true);
+      } else {
+        _deleteRoundLog(round);
+      }
+    }
     WidgetsBinding.instance.removeObserver(this);
     FkLocalFavorites.instance.revision.removeListener(_onFavoritesChanged);
     idleKeepAliveEvent.unsubscribe(_onKeepAliveConfig);
@@ -390,6 +405,10 @@ class FkIdleBackfill with WidgetsBindingObserver {
       _waitReason = '';
       // Do not let a long manual pause inflate this round's elapsed time.
       _currentRound?.pause();
+      final round = _currentRound;
+      if (round != null) {
+        _syncRoundLog(round);
+      }
       _bump();
       return;
     }
@@ -1361,7 +1380,9 @@ class FkIdleBackfill with WidgetsBindingObserver {
     if (_currentRound != null) {
       return;
     }
-    _currentRound = _IdleRound(_rounds.length + 1);
+    final round = _IdleRound(_rounds.length + 1);
+    _currentRound = round;
+    _syncRoundLog(round);
   }
 
   /// Closes the running round once every pending favorite is done.
@@ -1375,7 +1396,54 @@ class FkIdleBackfill with WidgetsBindingObserver {
     // A pass that wrote nothing (for example every row turned out to be cached
     // already) is not interesting and must not shift the numbering.
     if (round.images > 0 || round.bytes > 0) {
+      _syncRoundLog(round, finished: true);
       _rounds.add(round);
+    } else {
+      _deleteRoundLog(round);
+    }
+  }
+
+  /// Persists the round log at most once a minute while the round is running.
+  void _syncCurrentRoundLogIfDue() {
+    final round = _currentRound;
+    if (round == null) {
+      return;
+    }
+    final syncedAt = round.logSyncedAt;
+    if (syncedAt != null &&
+        DateTime.now().difference(syncedAt) < const Duration(minutes: 1)) {
+      return;
+    }
+    _syncRoundLog(round);
+  }
+
+  /// Writes/updates the database row of [round] as a pure log entry; failure
+  /// never affects the idle task itself.
+  void _syncRoundLog(_IdleRound round, {bool finished = false}) {
+    final dao = FkLocalDao.instance;
+    var id = round.dbId;
+    if (id == null) {
+      id = dao.createIdleRound(round.number, round.startedAt);
+      if (id <= 0) {
+        round.logSyncedAt = DateTime.now();
+        return;
+      }
+      round.dbId = id;
+    }
+    dao.updateIdleRound(
+      id,
+      images: round.images,
+      bytes: round.bytes,
+      elapsed: round.elapsed,
+      endedAt: finished ? DateTime.now() : null,
+    );
+    round.logSyncedAt = DateTime.now();
+  }
+
+  void _deleteRoundLog(_IdleRound round) {
+    final id = round.dbId;
+    if (id != null) {
+      FkLocalDao.instance.deleteIdleRound(id);
     }
   }
 
@@ -1392,8 +1460,7 @@ class FkIdleBackfill with WidgetsBindingObserver {
     } catch (error) {
       debugPrient('idle round image size failed: $error');
     }
-    round.images++;
-    round.bytes += bytes;
+    round.noteImage(bytes);
   }
 
   void _bump() {
@@ -1411,6 +1478,8 @@ class FkIdleBackfill with WidgetsBindingObserver {
 class _IdleRound {
   _IdleRound(this.number);
 
+  static const _recentWindow = Duration(seconds: 5);
+
   final int number;
   final DateTime startedAt = DateTime.now();
   DateTime? finishedAt;
@@ -1418,6 +1487,47 @@ class _IdleRound {
   Duration _pausedTotal = Duration.zero;
   int images = 0;
   int bytes = 0;
+
+  /// Database row of this round; null until the insert succeeded.
+  int? dbId;
+
+  /// Last time the row was written, used for the once-a-minute log update.
+  DateTime? logSyncedAt;
+
+  /// Recent image writes used to estimate the live network speed.
+  final List<_IdleByteSample> _recent = <_IdleByteSample>[];
+
+  void noteImage(int size) {
+    images++;
+    bytes += size;
+    final now = DateTime.now();
+    _recent.add(_IdleByteSample(now, size));
+    _pruneRecent(now);
+  }
+
+  void _pruneRecent(DateTime now) {
+    final cutoff = now.subtract(_recentWindow);
+    _recent.removeWhere((sample) => sample.at.isBefore(cutoff));
+  }
+
+  /// Bytes per second over the last few seconds (0 after the round ended).
+  double get recentBytesPerSecond {
+    if (finishedAt != null) {
+      return 0;
+    }
+    final now = DateTime.now();
+    _pruneRecent(now);
+    if (_recent.isEmpty) {
+      return 0;
+    }
+    var total = 0;
+    for (final sample in _recent) {
+      total += sample.bytes;
+    }
+    final span = now.difference(_recent.first.at).inMilliseconds;
+    final milliseconds = span < 1000 ? 1000 : span;
+    return total * 1000 / milliseconds;
+  }
 
   /// Freezes the elapsed time while the idle task is paused by the user.
   void pause() {
@@ -1445,8 +1555,16 @@ class _IdleRound {
     images: images,
     bytes: bytes,
     elapsed: elapsed,
+    recentBytesPerSecond: recentBytesPerSecond,
     done: finishedAt != null,
   );
+}
+
+class _IdleByteSample {
+  const _IdleByteSample(this.at, this.bytes);
+
+  final DateTime at;
+  final int bytes;
 }
 
 class _IdleFavorite {

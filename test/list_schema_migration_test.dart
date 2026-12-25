@@ -59,7 +59,7 @@ CREATE TABLE list_entry (
 
     ensureFkDbSchema(db);
 
-    expect(db.userVersion, 2);
+    expect(db.userVersion, fkDbSchemaVersion);
     final columns = db.select('PRAGMA table_info(list_entry)');
     expect(
       columns.map((row) => '${row['name']}'),
@@ -73,5 +73,20 @@ CREATE TABLE list_entry (
     expect(rows.length, 1);
     expect(rows.first['comic_id'], 42);
     expect(rows.first['snapshot_at'], 2);
+    final idleColumns = db
+        .select('PRAGMA table_info(idle_round)')
+        .map((row) => '${row['name']}')
+        .toSet();
+    expect(
+      idleColumns,
+      containsAll(<String>[
+        'round_no',
+        'started_at',
+        'ended_at',
+        'elapsed_ms',
+        'images',
+        'bytes',
+      ]),
+    );
   });
 }
