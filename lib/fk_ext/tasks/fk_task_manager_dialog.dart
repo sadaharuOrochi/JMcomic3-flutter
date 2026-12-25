@@ -336,66 +336,81 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
           ),
           lines: const [],
           rows: [
-            _infoRow(
+            _infoRowPair(
               context,
-              context.l10n.tr('列表条目', en: 'Entries'),
-              context.l10n.tr(
-                '${covers.totalEntries} 项',
-                en: '${covers.totalEntries} entries',
+              _infoRow(
+                context,
+                context.l10n.tr('列表条目', en: 'Entries'),
+                context.l10n.tr(
+                  '${covers.totalEntries} 项',
+                  en: '${covers.totalEntries} entries',
+                ),
+              ),
+              _infoRow(
+                context,
+                context.l10n.tr('已缓存', en: 'Cached'),
+                context.l10n.tr(
+                  '${covers.cachedFound} 项',
+                  en: '${covers.cachedFound} entries',
+                ),
               ),
             ),
-            _infoRow(
+            _infoRowPair(
               context,
-              context.l10n.tr('已缓存', en: 'Cached'),
-              context.l10n.tr(
-                '${covers.cachedFound} 项',
-                en: '${covers.cachedFound} entries',
+              _infoRow(
+                context,
+                context.l10n.tr('缺失', en: 'Missing'),
+                context.l10n.tr(
+                  '${covers.missing} 项',
+                  en: '${covers.missing} entries',
+                ),
+              ),
+              _infoRow(
+                context,
+                context.l10n.tr('本次需要', en: 'Needed'),
+                context.l10n.tr(
+                  '$neededCovers 项',
+                  en: '$neededCovers entries',
+                ),
               ),
             ),
-            _infoRow(
+            _infoRowPair(
               context,
-              context.l10n.tr('缺失', en: 'Missing'),
-              context.l10n.tr(
-                '${covers.missing} 项',
-                en: '${covers.missing} entries',
+              _infoRow(
+                context,
+                context.l10n.tr('已完成', en: 'Done'),
+                context.l10n.tr(
+                  '${covers.loaded} 项',
+                  en: '${covers.loaded} entries',
+                ),
+              ),
+              _infoRow(
+                context,
+                context.l10n.tr('失败', en: 'Failed'),
+                context.l10n.tr(
+                  '${covers.failed} 项',
+                  en: '${covers.failed} entries',
+                ),
+                valueColor: covers.failed > 0 ? scheme.error : null,
               ),
             ),
-            _infoRow(
+            _infoRowPair(
               context,
-              context.l10n.tr('本次需要', en: 'Needed'),
-              context.l10n.tr('$neededCovers 项', en: '$neededCovers entries'),
-            ),
-            _infoRow(
-              context,
-              context.l10n.tr('已完成', en: 'Done'),
-              context.l10n.tr(
-                '${covers.loaded} 项',
-                en: '${covers.loaded} entries',
+              _infoRow(
+                context,
+                context.l10n.tr('待处理', en: 'Pending'),
+                context.l10n.tr(
+                  '${covers.pending} 项',
+                  en: '${covers.pending} entries',
+                ),
               ),
-            ),
-            _infoRow(
-              context,
-              context.l10n.tr('失败', en: 'Failed'),
-              context.l10n.tr(
-                '${covers.failed} 项',
-                en: '${covers.failed} entries',
-              ),
-              valueColor: covers.failed > 0 ? scheme.error : null,
-            ),
-            _infoRow(
-              context,
-              context.l10n.tr('待处理', en: 'Pending'),
-              context.l10n.tr(
-                '${covers.pending} 项',
-                en: '${covers.pending} entries',
-              ),
-            ),
-            _infoRow(
-              context,
-              context.l10n.tr('进行中', en: 'Active'),
-              context.l10n.tr(
-                '${covers.active} 项',
-                en: '${covers.active} entries',
+              _infoRow(
+                context,
+                context.l10n.tr('进行中', en: 'Active'),
+                context.l10n.tr(
+                  '${covers.active} 项',
+                  en: '${covers.active} entries',
+                ),
               ),
             ),
             if (covers.scanning)
@@ -538,13 +553,19 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
         : stats.chapterName;
     final imageProgress = stats.dataLoaded
         ? context.l10n.tr(
-            '已缓存 ${stats.cached} / ${stats.total} · 剩余 ${stats.remaining}',
-            en: '${stats.cached} / ${stats.total} cached · ${stats.remaining} left',
+            '已缓存 ${stats.cached} / ${stats.total} · '
+            '${_formatWholeBytes(stats.cachedBytes)} · 剩余 ${stats.remaining}',
+            en:
+                '${stats.cached} / ${stats.total} cached · '
+                '${_formatWholeBytes(stats.cachedBytes)} · ${stats.remaining} left',
           )
         : context.l10n.tr('章节数据加载中…', en: 'Loading chapter data…');
     final thisRun = context.l10n.tr(
-      '新增 ${stats.loaded} 张 · 失败 ${stats.failed}',
-      en: '${stats.loaded} loaded · ${stats.failed} failed',
+      '新增 ${stats.loaded} 张 · 失败 ${stats.failed} · '
+      '平均 ${_formatWholeSpeed(stats.averageSpeed)}',
+      en:
+          '${stats.loaded} loaded · ${stats.failed} failed · '
+          'avg ${_formatWholeSpeed(stats.averageSpeed)}',
     );
     final apiTime = stats.interfaceCalled
         ? context.l10n.tr(
@@ -638,6 +659,18 @@ class _FkTaskManagerDialogState extends State<_FkTaskManagerDialog> {
   String _formatClock(DateTime time) {
     String two(int value) => value < 10 ? '0$value' : '$value';
     return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+  }
+
+  /// Puts two info rows side by side so compact counters take half the height.
+  Widget _infoRowPair(BuildContext context, Widget left, Widget right) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: left),
+        const SizedBox(width: 10),
+        Expanded(child: right),
+      ],
+    );
   }
 
   Widget _infoRow(

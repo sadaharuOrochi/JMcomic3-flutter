@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:jmcomic3/basic/image_files.dart';
@@ -53,6 +54,50 @@ class FkDetailPreloadStats {
   bool running = false;
   DateTime? startedAt;
   String note = '';
+
+  /// Total size of the chapter images already present in the cache when this
+  /// detail task scanned them (plus the ones it downloaded later).
+  int cachedBytes = 0;
+
+  /// Bytes written by this chapter run, and the time spent in its download
+  /// loops, used for the "this run" average speed.
+  int loadedBytes = 0;
+  DateTime? _downloadStartedAt;
+  Duration _downloadElapsed = Duration.zero;
+
+  Duration get downloadElapsed {
+    final start = _downloadStartedAt;
+    if (start == null) {
+      return _downloadElapsed;
+    }
+    return _downloadElapsed + DateTime.now().difference(start);
+  }
+
+  double get averageSpeed {
+    final milliseconds = downloadElapsed.inMilliseconds;
+    if (milliseconds <= 0) {
+      return 0;
+    }
+    return loadedBytes * 1000 / milliseconds;
+  }
+
+  void beginDownloadWindow() {
+    _downloadStartedAt ??= DateTime.now();
+  }
+
+  void endDownloadWindow() {
+    final start = _downloadStartedAt;
+    if (start != null) {
+      _downloadElapsed += DateTime.now().difference(start);
+      _downloadStartedAt = null;
+    }
+  }
+
+  void resetDownloadWindow() {
+    _downloadStartedAt = null;
+    _downloadElapsed = Duration.zero;
+  }
+
   final FkDetailDataLoad albumLoad = FkDetailDataLoad();
   final FkDetailDataLoad chapterLoad = FkDetailDataLoad();
 
@@ -96,6 +141,10 @@ class FkDetailPreloadStats {
     failed = 0;
     running = false;
     note = '';
+    cachedBytes = 0;
+    loadedBytes = 0;
+    _downloadStartedAt = null;
+    _downloadElapsed = Duration.zero;
     chapterLoad.reset();
     recountChapterId = 0;
     recountCached = 0;
@@ -383,11 +432,14 @@ class FkTaskManager with WidgetsBindingObserver {
       ..loaded = 0
       ..failed = 0
       ..note = ''
+      ..cachedBytes = 0
+      ..loadedBytes = 0
       ..chapterLoad.reset()
       ..recountChapterId = 0
       ..recountCached = 0
       ..recountRunning = false
       ..recountedAt = null;
+    _detail.resetDownloadWindow();
     _detailNames.clear();
     _detailLocalPaths.clear();
     _detailFailedNames.clear();
@@ -418,7 +470,10 @@ class FkTaskManager with WidgetsBindingObserver {
       ..loaded = 0
       ..failed = 0
       ..note = ''
+      ..cachedBytes = 0
+      ..loadedBytes = 0
       ..running = images.isNotEmpty;
+    _detail.resetDownloadWindow();
     _detailNames
       ..clear()
       ..addAll(images);
@@ -541,6 +596,7 @@ class FkTaskManager with WidgetsBindingObserver {
         final local = locals[name]?.trim();
         if (local != null && local.isNotEmpty) {
           _detail.alreadyCached++;
+          _detail.cachedBytes += _fileBytes(local);
           continue;
         }
         final hit = await FkImageCache.instance.lookup(
@@ -551,6 +607,7 @@ class FkTaskManager with WidgetsBindingObserver {
         }
         if (hit != null) {
           _detail.alreadyCached++;
+          _detail.cachedBytes += _fileBytes(hit);
         } else {
           pending.add(name);
         }
@@ -578,6 +635,7 @@ class FkTaskManager with WidgetsBindingObserver {
     final locals = Map<String, String>.from(_detailLocalPaths);
     final activity = FkImageActivity.instance;
     activity.begin();
+    _detail.beginDownloadWindow();
     try {
       for (final name in names) {
         if (!_detailActive(token)) {
@@ -592,6 +650,7 @@ class FkTaskManager with WidgetsBindingObserver {
           }
           if (hit != null) {
             _detail.alreadyCached++;
+            _detail.cachedBytes += _fileBytes(hit);
             _bump();
             continue;
           }
@@ -604,12 +663,26 @@ class FkTaskManager with WidgetsBindingObserver {
           if (!_detailActive(token)) {
             return;
           }
-          if (!FkImageCache.instance.isCachePath(path)) {
-            if (await FkImageCache.instance.lookup(key) == null) {
-              await FkImageCache.instance.storeFromPath(key, path);
+          var cachedPath = path;
+          if (!FkImageCache.instance.isCachePath(cachedPath)) {
+            final existing = await FkImageCache.instance.lookup(key);
+            if (!_detailActive(token)) {
+              return;
+            }
+            if (existing != null) {
+              cachedPath = existing;
+            } else {
+              cachedPath =
+                  await FkImageCache.instance.storeFromPath(key, path) ?? path;
             }
           }
+          if (!_detailActive(token)) {
+            return;
+          }
+          final bytes = _fileBytes(cachedPath);
           _detail.loaded++;
+          _detail.loadedBytes += bytes;
+          _detail.cachedBytes += bytes;
         } catch (error) {
           if (!_detailActive(token)) {
             return;
@@ -623,10 +696,24 @@ class FkTaskManager with WidgetsBindingObserver {
     } finally {
       activity.end();
       if (_detailActive(token)) {
+        _detail.endDownloadWindow();
         _detail.running = false;
         _bump();
         _scheduleDetailRetry();
       }
+    }
+  }
+
+  /// File size of a cached image, or 0 when it cannot be read.
+  int _fileBytes(String? path) {
+    if (path == null || path.isEmpty) {
+      return 0;
+    }
+    try {
+      return File(path).lengthSync();
+    } catch (error) {
+      debugPrient('detail preload size failed [$path]: $error');
+      return 0;
     }
   }
 
